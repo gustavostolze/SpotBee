@@ -3,7 +3,7 @@ pub mod playback;
 pub mod track;
 
 pub use library::{
-    Artwork, Collection, CoverEdit, Directory, Entry, LibraryRoot, ListTracksFilter,
+    Artwork, Collection, CoverEdit, Directory, Entry, HomeShortcut, LibraryRoot, ListTracksFilter,
     PlaylistOccurrence, PlaylistSummary, ScanProgress, ScanReport, SortKey, TrackOrder,
 };
 pub use playback::{

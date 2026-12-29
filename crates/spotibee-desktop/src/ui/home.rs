@@ -1,0 +1,381 @@
+use super::*;
+use crate::{
+    catalog::View,
+    home::{Card, Task},
+};
+use spotibee_core::{Collection, Directory};
+
+#[derive(Debug, PartialEq)]
+enum Click {
+    Open,
+    Play,
+    Pin,
+    Move(i64),
+}
+
+fn card(
+    ui: &Ui,
+    art: &mut Artwork,
+    item: &Card,
+    area: Rect,
+    section: &'static str,
+) -> Option<Click> {
+    let compact = item.shortcut.is_some();
+    if !ui.is_rect_visible(area) {
+        return None;
+    }
+    let response = ui
+        .interact(
+            area,
+            ui.make_persistent_id(("home_card", section, item.entry.id)),
+            if compact {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            },
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &item.entry.name));
+    let mut action = None;
+    if item.index.is_none() {
+        response.context_menu(|ui| {
+            if ui
+                .button(if item.pinned {
+                    "Desafixar"
+                } else {
+                    "Fixar no início"
+                })
+                .clicked()
+            {
+                action = Some(Click::Pin);
+                ui.close();
+            }
+        });
+    }
+    let mut fill = if response.hovered() || response.has_focus() {
+        LINE
+    } else {
+        PANEL
+    };
+    if let Some(id) = item.shortcut {
+        response.dnd_set_drag_payload(id);
+        if response.dnd_hover_payload::<i64>().is_some() {
+            fill = Color32::from_rgb(83, 64, 27);
+        }
+        if let Some(from) = response.dnd_release_payload::<i64>()
+            && *from != id
+        {
+            action = Some(Click::Move(*from));
+        }
+    }
+    ui.painter().rect_filled(area, 7., fill);
+    focus_outline(ui, &response, area);
+    let size = if compact {
+        area.height()
+    } else {
+        area.width() - 16.
+    };
+    let img = Rect::from_min_size(
+        area.min + Vec2::splat(if compact { 0. } else { 8. }),
+        Vec2::splat(size),
+    );
+    cover(ui, art, item.entry.cover.as_deref(), img);
+    let x = if compact {
+        img.right() + 9.
+    } else {
+        img.left()
+    };
+    let y = if compact {
+        area.center().y
+    } else {
+        img.bottom() + 18.
+    };
+    let mut end = area.right() - 7.;
+    if item.pinned {
+        ui.painter()
+            .circle_filled(area.right_top() + vec2(-8., 8.), 2.5, GOLD);
+    }
+    if !compact {
+        cell(ui, x, end, y + 20., &item.entry.description, 12., MUTED);
+    }
+    let center = if compact {
+        pos2(end - 16., y)
+    } else {
+        img.right_bottom() - vec2(21., 21.)
+    };
+    if ui.rect_contains_pointer(area) || response.has_focus() {
+        if compact {
+            end -= 34.;
+        }
+        ui.painter().circle_filled(center, 16., GOLD);
+        icon(
+            ui,
+            Icon::Play,
+            Rect::from_center_size(center, Vec2::splat(18.)),
+        );
+    }
+    cell(ui, x, end, y, &item.entry.name, 14., WHITE);
+    if response.clicked() {
+        action = Some(
+            if response
+                .interact_pointer_pos()
+                .is_some_and(|p| p.distance(center) <= 18.)
+                || item.index.is_some()
+            {
+                Click::Play
+            } else {
+                Click::Open
+            },
+        );
+    }
+    action
+}
+
+fn filter(kind: Option<&Directory>) -> usize {
+    match kind {
+        Some(Directory::RecentPlaylists) => 1,
+        Some(Directory::RecentAlbums) => 2,
+        Some(Directory::Artists | Directory::TopArtists) => 3,
+        Some(Directory::Roots) => 4,
+        _ => 0,
+    }
+}
+
+impl App {
+    pub(super) fn pin_collection(&mut self, ui: &Ui, x: f32, width: f32) {
+        let source = &self.catalog.view.source;
+        if !matches!(
+            source,
+            Collection::Playlist(_)
+                | Collection::Album(_)
+                | Collection::Artist(_)
+                | Collection::Folder(..)
+                | Collection::Favorites
+        ) {
+            return;
+        }
+        let pinned = self
+            .catalog
+            .home
+            .links
+            .iter()
+            .any(|link| link.pinned && &link.source == source);
+        let area = rect(x + width - 105., 115., 105., 18.);
+        label(
+            ui,
+            area.left(),
+            124.,
+            if pinned {
+                "Desafixar"
+            } else {
+                "Fixar no início"
+            },
+            12.,
+            SUB,
+        );
+        if hit(ui, area, "pin_home").clicked() {
+            self.catalog.home_task(Task::Pin(source.clone(), !pinned));
+        }
+    }
+
+    pub(super) fn home_screen(&mut self, ui: &mut Ui, x: f32, width: f32, h: f32) {
+        let mut left = x;
+        for (index, title) in ["Tudo", "Playlists", "Álbuns", "Artistas", "Pastas"]
+            .into_iter()
+            .enumerate()
+        {
+            let w = title.chars().count() as f32 * 7. + 21.;
+            let area = rect(left, 75., w, 28.);
+            let r = hit(ui, area, title);
+            let active = self.catalog.view.filter == index;
+            ui.painter().rect_filled(
+                area,
+                14.,
+                if active {
+                    GOLD
+                } else if r.hovered() {
+                    Color32::from_gray(64)
+                } else {
+                    LINE
+                },
+            );
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                title,
+                FontId::proportional(13.),
+                if active { BG } else { WHITE },
+            );
+            focus_outline(ui, &r, area);
+            if r.clicked() {
+                self.catalog.view.filter = index;
+                self.catalog.view.scroll = 0.;
+                self.catalog.reset_scroll = true;
+                ui.ctx().request_repaint();
+            }
+            left += w + 6.;
+        }
+        let body = rect(x, 114., width + 9., h - 117.);
+        let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        list.shrink_clip_rect(body);
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("home")
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.catalog.reset_scroll) {
+            scroll = scroll.vertical_scroll_offset(self.catalog.view.scroll);
+        }
+        let selected = self.catalog.view.filter;
+        let home = &self.catalog.home;
+        let mut choice = None;
+        let output = scroll.show(&mut list, |ui| {
+            if let Some(msg) = self
+                .catalog
+                .warning
+                .as_ref()
+                .or(self.catalog.error.as_ref())
+                .or(self.player.error.as_ref())
+            {
+                ui.colored_label(Color32::LIGHT_RED, msg);
+            }
+            if home.empty {
+                ui.heading("Sua biblioteca está vazia");
+            }
+            let columns = ((width / 176.) as usize).clamp(1, 4);
+            let tile = (width + 8.) / columns as f32;
+            let mut index = 0;
+            let top = ui.cursor().top();
+            for item in &home.links {
+                let kind = match item.source {
+                    Collection::Favorites | Collection::Playlist(_) => 1,
+                    Collection::Album(_) => 2,
+                    Collection::Artist(_) => 3,
+                    _ => 4,
+                };
+                if selected != 0 && selected != kind {
+                    continue;
+                }
+                let area = rect(
+                    x + (index % columns) as f32 * tile,
+                    top + (index / columns) as f32 * 62.,
+                    tile - 8.,
+                    54.,
+                );
+                if let Some(action) = card(ui, &mut self.artwork, item, area, "atalhos") {
+                    choice = Some((item, action));
+                }
+                index += 1;
+            }
+            ui.add_space(index.div_ceil(columns) as f32 * 62.);
+            for section in &home.sections {
+                let kind = filter(section.directory.as_ref());
+                if section.cards.is_empty()
+                    || (selected != 0 && selected != kind)
+                    || (selected == 0
+                        && matches!(
+                            section.directory,
+                            Some(Directory::Artists | Directory::Roots)
+                        ))
+                {
+                    continue;
+                }
+                ui.add_space(14.);
+                ui.label(RichText::new(section.label).color(WHITE).size(20.).strong());
+                ui.add_space(7.);
+                ScrollArea::horizontal()
+                    .id_salt(section.label)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for item in &section.cards {
+                                let (_, area) = ui.allocate_space(vec2(158., 200.));
+                                if let Some(action) =
+                                    card(ui, &mut self.artwork, item, area, section.label)
+                                {
+                                    choice = Some((item, action));
+                                }
+                            }
+                        });
+                    });
+            }
+            ui.add_space(15.);
+        });
+        self.catalog.view.scroll = output.state.clamped_offset().y;
+        if let Some((item, action)) = choice {
+            match action {
+                Click::Pin => self
+                    .catalog
+                    .home_task(Task::Pin(item.source.clone(), !item.pinned)),
+                Click::Move(id) => self.catalog.home_task(Task::Move(id, item.entry.id)),
+                Click::Play => self.catalog.home_task(Task::Play(
+                    item.source.clone(),
+                    item.index.unwrap_or(0),
+                    item.index.map(|_| item.entry.id),
+                )),
+                Click::Open => {
+                    let view = if let Collection::Folder(id, path, _) = &item.source {
+                        View::folder(*id, path.clone(), path.clone(), self.catalog.recursive)
+                    } else {
+                        View {
+                            title: item.entry.name.clone(),
+                            source: item.source.clone(),
+                            ..Default::default()
+                        }
+                    };
+                    self.catalog.visit(view);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clique_no_card_separa_abrir_de_tocar() {
+        let ctx = Context::default();
+        let mut art = Artwork::new(ctx.clone()).unwrap();
+        let item = Card {
+            entry: spotibee_core::Entry {
+                id: 1,
+                name: "Lista".into(),
+                description: String::new(),
+                cover: None,
+            },
+            source: Collection::Playlist(1),
+            shortcut: None,
+            pinned: false,
+            index: None,
+        };
+        let mut frame = |events| {
+            let mut action = None;
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = card(ui, &mut art, &item, rect(10., 10., 158., 200.), "Teste");
+                },
+            )
+            .drop_without_applying_deltas();
+            action
+        };
+        frame(vec![]);
+        for (pos, expected) in [
+            (pos2(53., 44.), Click::Open),
+            (pos2(139., 139.), Click::Play),
+        ] {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            assert_eq!(frame(vec![button(false)]), Some(expected));
+        }
+    }
+}

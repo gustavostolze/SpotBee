@@ -174,6 +174,14 @@ pub struct Entry {
     pub cover: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone)]
+pub struct HomeShortcut {
+    pub id: i64,
+    pub name: String,
+    pub source: Collection,
+    pub pinned: bool,
+}
+
 /// A data pertence à inclusão e não à faixa do catálogo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaylistOccurrence {

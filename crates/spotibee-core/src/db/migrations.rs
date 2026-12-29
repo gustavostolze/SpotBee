@@ -46,6 +46,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 9,
         sql: include_str!("../../migrations/0009_home_indexes.sql"),
     },
+    Migration {
+        version: 10,
+        sql: include_str!("../../migrations/0010_home_shortcuts.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

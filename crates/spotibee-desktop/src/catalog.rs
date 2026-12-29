@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Home(crate::home::Task),
     Remember(Option<i64>, Option<TrackOrder>),
     Rate(i64, Option<u8>),
     Playlist(Task),
@@ -32,6 +33,7 @@ enum Request {
 }
 
 enum Reply {
+    Home(Result<crate::home::Update>),
     Rated(i64, Option<u8>),
     Playlist(Result<Update>),
     Tree(Tree),
@@ -133,6 +135,8 @@ pub struct Tree {
 
 #[derive(Default, Clone)]
 pub struct View {
+    pub home: bool,
+    pub filter: usize,
     pub order: Option<TrackOrder>,
     pub root: String,
     pub global: bool,
@@ -176,6 +180,8 @@ struct History {
 }
 
 pub struct Catalog {
+    pub home: crate::home::Home,
+    pub start: Option<(Collection, spotibee_core::TrackSummary, usize, usize)>,
     pub show_rating: bool,
     pub lists: Lists,
     pub tree: Tree,
@@ -215,6 +221,7 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Home(task) => send(Reply::Home(task.run(&library))),
                         Request::Remember(id, order) => {
                             if let Err(error) = library.save_playlist_order(id, order) {
                                 send(Reply::Warning(error.to_string()));
@@ -279,12 +286,16 @@ impl Catalog {
                 }
             })?;
         let mut catalog = Self::connect(requests, replies);
+        catalog.view.home = true;
+        catalog.home_task(crate::home::Task::Load);
         catalog.list_page(0);
         Ok(catalog)
     }
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            home: Default::default(),
+            start: None,
             show_rating: true,
             lists: Lists::default(),
             requests,
@@ -305,6 +316,10 @@ impl Catalog {
             error: None,
             warning: None,
         }
+    }
+
+    pub fn home_task(&mut self, task: crate::home::Task) {
+        self.send(Request::Home(task));
     }
 
     pub fn sort(&mut self, order: Option<TrackOrder>) {
@@ -404,6 +419,9 @@ impl Catalog {
             view.order = None;
         }
         self.refresh(Duration::ZERO);
+        if view.home {
+            self.home_task(crate::home::Task::Load);
+        }
         self.view = view;
         self.tree = Tree::default();
         self.tree_page(0);
@@ -475,6 +493,13 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Home(result) => match result {
+                    Ok(crate::home::Update::Loaded(home)) => self.home = home,
+                    Ok(crate::home::Update::Start(source, track, index, total)) => {
+                        self.start = Some((source, track, index, total))
+                    }
+                    Err(e) => self.warning = Some(e.to_string()),
+                },
                 Reply::Rated(id, rating) => {
                     for item in &mut self.page.rows {
                         if item.track.id == id {
@@ -504,6 +529,7 @@ impl Catalog {
                         {
                             self.refresh_in_place();
                         }
+                        self.home_task(crate::home::Task::Load);
                         self.picker(false, None);
                         ctx.request_repaint();
                     }

@@ -9,6 +9,7 @@ use spotibee_core::{
 use crate::catalog::Catalog;
 
 pub struct Player {
+    origin: Option<spotibee_core::Collection>,
     last_save: Instant,
     pub queue: QueuePage,
     pub controller: PlayerController,
@@ -31,6 +32,7 @@ impl Player {
             PlayerController::with_command_listener(0.7, move || ctx.request_repaint())?;
         controller.restore_desktop(config)?;
         Ok(Self {
+            origin: None,
             last_save: Instant::now(),
             queue: QueuePage::default(),
             snapshot: controller.snapshot(),
@@ -47,6 +49,7 @@ impl Player {
         index: usize,
         track: TrackSummary,
     ) {
+        self.origin = Some(catalog.view.source.clone());
         let result = self.controller.play_catalog(
             config.clone(),
             catalog.view.ordered_source(),
@@ -56,6 +59,25 @@ impl Player {
             catalog.count(),
         );
         self.command(result);
+    }
+
+    pub fn start_card(
+        &mut self,
+        config: &AppConfig,
+        source: spotibee_core::Collection,
+        track: TrackSummary,
+        index: usize,
+        total: usize,
+    ) {
+        self.origin = Some(source.base().clone());
+        self.command(self.controller.play_catalog(
+            config.clone(),
+            source,
+            String::new(),
+            track,
+            index,
+            total,
+        ));
     }
 
     pub fn command(&mut self, result: Result<()>) {
@@ -74,6 +96,11 @@ impl Player {
                     self.seek_preview = None;
                     save = true;
                     catalog.show_detail(track.id, true);
+                    if let Some(source) = self.origin.take() {
+                        catalog.home_task(crate::home::Task::Played(source));
+                    } else if catalog.view.home {
+                        catalog.home_task(crate::home::Task::Load);
+                    }
                 }
                 Ok(Some(PlayerEvent::StateChanged(_) | PlayerEvent::PlaybackEnded)) => save = true,
                 Ok(Some(PlayerEvent::QueueChanged)) => {

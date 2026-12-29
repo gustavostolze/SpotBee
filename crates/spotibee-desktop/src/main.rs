@@ -2,6 +2,7 @@
 
 mod artwork;
 mod catalog;
+mod home;
 mod import;
 mod player;
 mod playlists;
@@ -87,6 +88,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if self.import.poll() {
+            self.catalog.home_task(home::Task::Load);
             self.artwork.retry_failures();
             self.catalog.refresh(Duration::ZERO);
             if let Some(track) = &self.player.snapshot.current_track {
@@ -95,6 +97,10 @@ impl eframe::App for App {
         }
         self.import.handle_close(ui.ctx());
         self.catalog.poll(ui.ctx());
+        if let Some((source, track, index, total)) = self.catalog.start.take() {
+            self.player
+                .start_card(&self.config, source, track, index, total);
+        }
         self.player.poll(ui.ctx(), &mut self.catalog);
         self.artwork.poll(ui.ctx());
         self.draw(ui);

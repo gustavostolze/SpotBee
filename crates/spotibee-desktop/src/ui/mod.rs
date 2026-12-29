@@ -1,5 +1,6 @@
 mod browse;
 mod drag;
+mod home;
 mod icons;
 mod panels;
 pub(super) use panels::Panels;
@@ -119,8 +120,19 @@ impl App {
             label(ui, 63., 39., "Spotibee", 25., WHITE);
             label(ui, 59., 91., "BIBLIOTECA", 12., MUTED);
         }
+        let home = rect(10., 13., left - 20., 48.);
+        let r = hit(ui, home, "home").on_hover_text("Início");
+        focus_outline(ui, &r, home);
+        if r.clicked() {
+            self.catalog.visit(crate::catalog::View {
+                home: true,
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
         let music = rect(12., 124., left - 24., 41.);
-        let music_active = self.catalog.view.directory.is_none()
+        let music_active = !self.catalog.view.home
+            && self.catalog.view.directory.is_none()
             && self.catalog.view.source == spotibee_core::Collection::Tracks;
         if music_active {
             ui.painter()
@@ -391,6 +403,10 @@ impl App {
             self.catalog.refresh(Duration::from_millis(100));
             ui.ctx().request_repaint();
         }
+        if self.catalog.view.home {
+            self.home_screen(ui, x, width, h);
+            return;
+        }
         self.collection_tools(ui, x, width);
         if self.catalog.view.directory.is_some() {
             self.directory(ui, x, width, h);
@@ -430,6 +446,7 @@ impl App {
             }
             label(ui, area.left(), area.center().y, "Discografia", 13., GOLD);
         }
+        self.pin_collection(ui, x, width);
         let count = self.catalog.count();
         let count_text = match count {
             0 if self.catalog.loading() => "Consultando…".to_owned(),

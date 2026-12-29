@@ -356,7 +356,7 @@ impl App {
 }
 
 impl View {
-    fn folder(id: i64, path: String, root: String, recursive: bool) -> Self {
+    pub(super) fn folder(id: i64, path: String, root: String, recursive: bool) -> Self {
         let title = path
             .trim_end_matches('/')
             .rsplit('/')

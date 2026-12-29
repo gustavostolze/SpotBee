@@ -1,3 +1,5 @@
+mod home;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
