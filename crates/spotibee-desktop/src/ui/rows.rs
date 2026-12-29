@@ -11,7 +11,55 @@ pub(super) enum Action {
     Album(i64),
     Enqueue(bool),
     Playlist,
+    Rate(Option<u8>),
     Remove,
+}
+
+fn stars(value: u8) -> String {
+    (f32::from(value) / 20.).to_string().replace('.', ",")
+}
+
+fn choices(ui: &mut Ui) -> Option<Action> {
+    let mut action = None;
+    ui.label("Estrelas");
+    for range in [0..=5, 6..=10] {
+        ui.horizontal(|ui| {
+            for step in range {
+                if ui
+                    .add_sized([32., 24.], Button::new(stars(step * 10)))
+                    .clicked()
+                {
+                    action = Some(Action::Rate(Some(step * 10)));
+                }
+            }
+        });
+    }
+    if ui.button("Remover nota").clicked() {
+        action = Some(Action::Rate(None));
+    }
+    if action.is_some() {
+        ui.close();
+    }
+    action
+}
+
+pub(super) fn rating(ui: &Ui, id: Id, area: Rect, value: Option<u8>) -> Option<Action> {
+    let response = ui
+        .interact(area, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Avaliar de 0 a 5 estrelas");
+    focus_outline(ui, &response, area);
+    if response.hovered() {
+        ui.painter().rect_filled(area, 4., BG);
+    }
+    ui.painter().text(
+        area.center(),
+        Align2::CENTER_CENTER,
+        value.map_or_else(|| "—".to_owned(), stars),
+        FontId::proportional(14.),
+        if value.is_some() { GOLD } else { MUTED },
+    );
+    Popup::menu(&response).show(choices).and_then(|r| r.inner)
 }
 
 pub(super) fn menu(response: &Response, track: bool, removable: bool) -> Option<Action> {
@@ -38,6 +86,13 @@ pub(super) fn menu(response: &Response, track: bool, removable: bool) -> Option<
                 action = Some(choice);
                 ui.close();
             }
+        }
+        if track {
+            ui.menu_button("Avaliar", |ui| {
+                if let Some(choice) = choices(ui) {
+                    action = Some(choice);
+                }
+            });
         }
     });
     action
@@ -81,7 +136,7 @@ pub(super) fn draw(
     area: Rect,
     item: &LibraryTrack,
     index: usize,
-    selected: bool,
+    (selected, show_rating): (bool, bool),
     active: Option<PlaybackStatus>,
 ) -> Action {
     let x = area.left() + 8.;
@@ -93,6 +148,7 @@ pub(super) fn draw(
     } else {
         x + width - 56.
     };
+    let end = if show_rating { end - 48. } else { end };
     let track = &item.track;
     let id = ui.make_persistent_id(("track", index, track.id, item.occurrence_id));
     let sense = if ui.clip_rect().contains(area.center()) {
@@ -209,6 +265,16 @@ pub(super) fn draw(
             MUTED,
         );
     }
+    if show_rating
+        && let Some(choice) = rating(
+            ui,
+            id.with("rating"),
+            rect(end, y - 15., 46., 30.),
+            item.rating,
+        )
+    {
+        return choice;
+    }
     if let Some(action) = menu(&row, true, item.added_local.is_some()) {
         return action;
     }
@@ -268,6 +334,7 @@ mod tests {
         let ctx = Context::default();
         let mut art = Artwork::new(ctx.clone()).unwrap();
         let item = LibraryTrack {
+            rating: None,
             occurrence_id: None,
             added_local: None,
             artist_id: Some(5),
@@ -303,7 +370,7 @@ mod tests {
                             rect(0., i as f32 * 50., 800., 50.),
                             &item,
                             i,
-                            false,
+                            (false, true),
                             (i == 1).then_some(PlaybackStatus::Playing),
                         );
                         if action != Action::None {
@@ -341,5 +408,7 @@ mod tests {
         assert_eq!(click(4., 560., 25.), [Action::Album(8)]);
         assert_eq!(click(5., 20., 25.), [Action::Play]);
         assert_eq!(click(6., 20., 75.), [Action::Toggle]);
+        assert!(click(7., 713., 25.).is_empty());
+        assert!(Popup::is_any_open(&ctx));
     }
 }

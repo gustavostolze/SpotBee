@@ -13,6 +13,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Rate(i64, Option<u8>),
     Playlist(Task),
     Tree(i64, String, usize),
     Page {
@@ -29,6 +30,7 @@ enum Request {
 }
 
 enum Reply {
+    Rated(i64, Option<u8>),
     Playlist(Result<Update>),
     Tree(Tree),
     Page(Result<Page>),
@@ -139,6 +141,7 @@ struct History {
 }
 
 pub struct Catalog {
+    pub show_rating: bool,
     pub lists: Lists,
     pub tree: Tree,
     pub recursive: bool,
@@ -177,6 +180,10 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Rate(id, rating) => match library.set_rating(id, rating) {
+                            Ok(()) => send(Reply::Rated(id, rating)),
+                            Err(error) => send(Reply::Warning(error.to_string())),
+                        },
                         Request::Playlist(task) => send(Reply::Playlist(task.run(&library))),
                         Request::Tree(id, path, offset) => {
                             match library.directory_page(
@@ -238,6 +245,7 @@ impl Catalog {
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            show_rating: true,
             lists: Lists::default(),
             requests,
             replies,
@@ -257,6 +265,10 @@ impl Catalog {
             error: None,
             warning: None,
         }
+    }
+
+    pub fn rate(&mut self, id: i64, rating: Option<u8>) {
+        self.send(Request::Rate(id, rating));
     }
 
     pub fn playlist(&mut self, task: Task) {
@@ -395,6 +407,18 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Rated(id, rating) => {
+                    for item in &mut self.page.rows {
+                        if item.track.id == id {
+                            item.rating = rating;
+                        }
+                    }
+                    if let Some(detail) = &mut self.detail
+                        && detail.id == id
+                    {
+                        detail.rating = rating;
+                    }
+                }
                 Reply::Playlist(result) => {
                     if !self.lists.dialog
                         && let Err(error) = &result
@@ -516,6 +540,7 @@ mod tests {
         let mut catalog = Catalog::connect(tx, rx);
         catalog.poll(&ctx);
         let row = LibraryTrack {
+            rating: None,
             occurrence_id: None,
             added_local: None,
             artist_id: Some(5),

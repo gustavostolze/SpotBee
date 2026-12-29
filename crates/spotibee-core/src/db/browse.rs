@@ -85,7 +85,7 @@ macro_rules! collection_sql {
         (
             concat!(
                 "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,count(*) OVER(),",$occurrence,",",$date," ",
+           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,count(*) OVER(),",$occurrence,",",$date," ",
                 $from,
                 " ORDER BY ",
                 $order,
@@ -161,10 +161,10 @@ pub(crate) fn page(
     let mut count = 0;
     let rows = stmt
         .query_map(params![id, filter, prefix, recursive, limit, offset], |r| {
-            count = r.get(14)?;
+            count = r.get(15)?;
             let mut item = map_library_track(r)?;
-            item.occurrence_id = r.get(15)?;
-            item.added_local = r.get(16)?;
+            item.occurrence_id = r.get(16)?;
+            item.added_local = r.get(17)?;
             Ok(item)
         })?
         .collect::<rusqlite::Result<_>>()?;

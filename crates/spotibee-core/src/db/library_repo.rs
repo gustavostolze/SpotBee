@@ -590,7 +590,7 @@ macro_rules! catalog_query {
             concat!(
                 "SELECT t.id, t.path, t.title, ar.name, al.title,
                     t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                    aw.cache_path,t.primary_artist_id,t.album_id
+                    aw.cache_path,t.primary_artist_id,t.album_id,t.rating
                  FROM (SELECT t.id, t.title, ",
                 $rank,
                 " AS rank ",
@@ -673,6 +673,9 @@ pub fn track_page(
 
 pub(crate) fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
+        rating: row
+            .get::<_, Option<i64>>(14)?
+            .and_then(|v| u8::try_from(v).ok()),
         occurrence_id: None,
         added_local: None,
         artist_id: row.get(12)?,
@@ -710,7 +713,7 @@ pub(crate) fn ranked_page(
     let mut stmt = conn.prepare_cached(
         "SELECT t.id, t.path, t.title, ar.name, al.title,
                 t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                aw.cache_path,t.primary_artist_id,t.album_id
+                aw.cache_path,t.primary_artist_id,t.album_id,t.rating
          FROM temp.ranked_tracks r JOIN tracks t ON t.id = r.track_id
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id
@@ -932,16 +935,16 @@ pub fn occurrences(
     offset: usize,
 ) -> Result<Vec<crate::PlaylistOccurrence>> {
     let mut stmt=conn.prepare_cached("SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-        t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,pt.id,pt.position,pt.added_at
+        t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,pt.id,pt.position,pt.added_at
         FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id
         LEFT JOIN artists ar ON ar.id=t.primary_artist_id LEFT JOIN albums al ON al.id=t.album_id
         LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
         WHERE pt.playlist_id=?1 ORDER BY pt.position LIMIT ?2 OFFSET ?3")?;
     let rows = stmt.query_map(params![id, limit, offset], |r| {
         Ok(crate::PlaylistOccurrence {
-            id: r.get(14)?,
-            position: r.get(15)?,
-            added_at: r.get(16)?,
+            id: r.get(15)?,
+            position: r.get(16)?,
+            added_at: r.get(17)?,
             item: map_library_track(r)?,
         })
     })?;

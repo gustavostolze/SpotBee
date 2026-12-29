@@ -233,9 +233,16 @@ impl App {
             15.,
             MUTED,
         );
+        label(ui, left, y + 89., "Avaliação", 14., SUB);
+        let rating = rows::rating(
+            ui,
+            ui.make_persistent_id(("panel_rating", track.id)),
+            rect(left + 77., y + 75., 46., 28.),
+            detail.and_then(|d| d.rating),
+        );
         ui.painter()
-            .rect_filled(rect(left, y + 86., right - 44., 1.), 0., LINE);
-        let mut row = y + 116.;
+            .rect_filled(rect(left, y + 111., right - 44., 1.), 0., LINE);
+        let mut row = y + 136.;
         let mut field = |title: &str, value: &str| {
             if row + 22. < h {
                 label(ui, left, row, title, 12., MUTED);
@@ -266,6 +273,9 @@ impl App {
             "ARQUIVO",
             &track.path.file_name().unwrap_or_default().to_string_lossy(),
         );
+        if let Some(rows::Action::Rate(value)) = rating {
+            self.catalog.rate(track.id, value);
+        }
     }
 
     fn library(&mut self, ui: &mut Ui, left: f32, w: f32, h: f32, key: Option<Key>) {
@@ -429,10 +439,33 @@ impl App {
             label(ui, artist, 149., "ARTISTA", 12., MUTED);
             label(ui, album, 149., "ÁLBUM", 12., MUTED);
         }
-        if matches!(
+        let dated = matches!(
             self.catalog.view.source,
             spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
-        ) {
+        );
+        let room = width >= 420.;
+        if room {
+            let start = x + width - if dated { 165. } else { 104. };
+            let toggle = hit(ui, rect(start, 136., 46., 26.), "rating_column")
+                .on_hover_text("Mostrar ou ocultar notas");
+            if toggle.clicked() {
+                self.catalog.show_rating = !self.catalog.show_rating;
+            }
+            label(
+                ui,
+                start + 4.,
+                149.,
+                if self.catalog.show_rating {
+                    "NOTA −"
+                } else {
+                    "NOTA +"
+                },
+                11.,
+                MUTED,
+            );
+        }
+        let show_rating = room && self.catalog.show_rating;
+        if dated {
             label(ui, x + width - 113., 149., "INCLUSÃO", 11., MUTED);
         }
         icon(ui, Icon::Time, rect(x + width - 29., 140., 18., 18.));
@@ -532,7 +565,15 @@ impl App {
                                 || item.occurrence_id == self.player.snapshot.occurrence_id)
                     })
                     .then_some(self.player.snapshot.status);
-                let action = rows::draw(ui, &mut self.artwork, area, item, index, selected, active);
+                let action = rows::draw(
+                    ui,
+                    &mut self.artwork,
+                    area,
+                    item,
+                    index,
+                    (selected, show_rating),
+                    active,
+                );
                 if matches!(
                     self.catalog.view.source,
                     spotibee_core::Collection::Album(_)
@@ -587,6 +628,7 @@ impl App {
                         };
                         self.catalog.playlist(task);
                     }
+                    rows::Action::Rate(value) => self.catalog.rate(item.track.id, value),
                     rows::Action::Playlist => self.catalog.picker(true, Some(item.track.id)),
                     rows::Action::Toggle => self.perform(transport::Action::Toggle),
                     rows::Action::None => continue,

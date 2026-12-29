@@ -148,6 +148,7 @@ impl App {
             if let Some(choice) = menu {
                 let controller = &self.player.controller;
                 match choice {
+                    rows::Action::Rate(value) => self.catalog.rate(track.id, value),
                     rows::Action::Playlist => self.catalog.picker(true, Some(track.id)),
                     rows::Action::Play => {
                         if stopped {

@@ -267,6 +267,23 @@ impl LibraryService {
         )?)
     }
 
+    /// Uma meia estrela vale 10. Zero é uma nota válida e None remove a avaliação.
+    pub fn set_rating(&self, id: i64, rating: Option<u8>) -> Result<()> {
+        if rating.is_some_and(|value| value > 100 || value % 10 != 0) {
+            return Err(SpotibeeError::InvalidInput(
+                "Use uma nota de 0 a 5 em passos de meia estrela".into(),
+            ));
+        }
+        if self.db.conn().execute(
+            "UPDATE tracks SET rating=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![id, rating, crate::db::unix_timestamp_secs()],
+        )? == 0
+        {
+            return Err(SpotibeeError::NotFound("faixa".into()));
+        }
+        Ok(())
+    }
+
     pub fn set_favorite(&self, id: i64, enabled: bool) -> Result<()> {
         if enabled {
             self.db.conn().execute("INSERT INTO favorites(track_id,added_at) VALUES(?1,?2) ON CONFLICT(track_id) DO NOTHING",rusqlite::params![id,crate::db::unix_timestamp_secs()])?;
@@ -361,6 +378,32 @@ impl LibraryService {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avaliacao_preserva_legado_e_distingue_zero_de_ausencia() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at,rating)
+            VALUES(7,1,'a',1,1,'x',1,'A',1,'wav',0,0,73)").unwrap();
+        let id = lib.create_with_track("Lista", 7).unwrap();
+        lib.append_checked(id, 7, true).unwrap();
+        lib.set_favorite(7, true).unwrap();
+        for value in [1, 73, 99, 110, 255] {
+            assert!(lib.set_rating(7, Some(value)).is_err());
+        }
+        assert_eq!(lib.get_track_detail(7).unwrap().unwrap().rating, Some(73));
+        assert!(lib.set_rating(8, None).is_err());
+        for rating in (0..=100).step_by(10).map(Some).chain([None]) {
+            lib.set_rating(7, rating).unwrap();
+            assert_eq!(lib.get_track_detail(7).unwrap().unwrap().rating, rating);
+            let (_, rows) = lib
+                .collection_page(&Collection::Playlist(id), "", 10, 0)
+                .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|r| r.rating == rating));
+            assert!(lib.is_favorite(7).unwrap());
+        }
+    }
 
     #[test]
     fn mosaico_segue_primeira_ocorrencia_de_quatro_capas_distintas() {
