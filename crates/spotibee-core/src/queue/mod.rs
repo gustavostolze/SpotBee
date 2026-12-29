@@ -1,3 +1,5 @@
+pub(crate) mod active;
+
 use crate::error::{Result, SpotibeeError};
 use crate::model::{RepeatMode, TrackSummary};
 
@@ -180,6 +182,14 @@ impl PlaybackQueue {
         Self {
             offset: self.current_index().unwrap_or(0),
             len: self.len,
+            ..Self::new(vec![track], 0)
+        }
+    }
+
+    pub fn single(track: TrackSummary, index: usize, len: usize) -> Self {
+        Self {
+            offset: index,
+            len,
             ..Self::new(vec![track], 0)
         }
     }

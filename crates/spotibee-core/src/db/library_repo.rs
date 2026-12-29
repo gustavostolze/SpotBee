@@ -604,12 +604,22 @@ macro_rules! catalog_query {
                  LEFT JOIN artwork aw ON aw.id = COALESCE(t.artwork_id, al.artwork_id)
                  ORDER BY page.rank, page.title COLLATE NOCASE, page.id"
             ),
+            concat!(
+                "INSERT INTO active(position,track_id)
+                SELECT row_number() OVER ()-1, id FROM (SELECT t.id, ",
+                $rank,
+                " AS rank ",
+                $from,
+                " ORDER BY ",
+                $order,
+                ", t.id)"
+            ),
             $value,
         )
     };
 }
 
-fn catalog_sql(query: &str) -> (&'static str, &'static str, String) {
+pub(crate) fn catalog_sql(query: &str) -> (&'static str, &'static str, &'static str, String) {
     let query = query.trim();
     if query.is_empty() {
         return catalog_query!(
@@ -645,7 +655,7 @@ fn catalog_sql(query: &str) -> (&'static str, &'static str, String) {
 }
 
 pub fn count_tracks(conn: &Connection, query: &str) -> Result<usize> {
-    let (count, _, value) = catalog_sql(query);
+    let (count, _, _, value) = catalog_sql(query);
     Ok(conn.query_row(count, [value], |row| row.get(0))?)
 }
 
@@ -655,7 +665,7 @@ pub fn track_page(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<LibraryTrack>> {
-    let (_, page, value) = catalog_sql(query);
+    let (_, page, _, value) = catalog_sql(query);
     let mut stmt = conn.prepare_cached(page)?;
     let rows = stmt.query_map(params![value, limit, offset], map_library_track)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1081,7 +1091,7 @@ fn sync_track_fts(
     Ok(())
 }
 
-fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary> {
+pub(crate) fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary> {
     Ok(TrackSummary {
         id: row.get(0)?,
         path: PathBuf::from(row.get::<_, String>(1)?),

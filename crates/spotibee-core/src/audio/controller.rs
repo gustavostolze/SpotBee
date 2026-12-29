@@ -11,7 +11,8 @@ use crate::audio::output::{AudioOutput, SharedAudioAtomics};
 use crate::audio::resampler::PcmConverter;
 use crate::error::{Result, SpotibeeError};
 use crate::model::{PlaybackSnapshot, PlaybackStatus, PlayerEvent, RepeatMode, TrackSummary};
-use crate::queue::PlaybackQueue;
+use crate::queue::{PlaybackQueue, active::ActiveQueue};
+use crate::{AppConfig, Occurrence, db::Database};
 
 const RING_WAIT_MS: u64 = 5;
 
@@ -26,6 +27,8 @@ enum PlayerCommand {
         session: Arc<()>,
         result: Result<Option<PlaybackQueue>>,
     },
+    Page(usize),
+    PageReady(Arc<()>, usize, Result<Vec<Occurrence>>),
     Pause,
     Resume,
     TogglePause,
@@ -51,6 +54,7 @@ type ReaderJob = Box<dyn FnOnce() + Send>;
 enum QueueRequest {
     Resolve(Step, RepeatMode, Arc<()>),
     Restore(usize, TrackSummary),
+    Page(Arc<()>, usize),
 }
 
 struct Navigation {
@@ -213,6 +217,7 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
+                    QueueRequest::Page(..) => continue,
                     QueueRequest::Restore(index, track) => {
                         queue.restore(index, track);
                         first = true;
@@ -242,6 +247,73 @@ impl PlayerController {
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    /// Captura os IDs em ordem de apresentação na thread de leitura da fila.
+    pub fn play_catalog(
+        &self,
+        config: AppConfig,
+        query: String,
+        track: TrackSummary,
+        index: usize,
+        total: usize,
+    ) -> Result<()> {
+        let (requests, input) = mpsc::channel();
+        let output = self.cmd_tx.clone();
+        let expected = track.id;
+        self.read_queue(Box::new(move || {
+            let mut source = Database::open(config.db_path())
+                .and_then(|db| ActiveQueue::capture(db, &query, index, expected));
+            for request in input {
+                let reply = match request {
+                    QueueRequest::Restore(index, _) => {
+                        if let Ok(queue) = &mut source {
+                            queue.index = index;
+                        }
+                        continue;
+                    }
+                    QueueRequest::Page(session, offset) => {
+                        let result = source
+                            .as_ref()
+                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                            .and_then(|q| q.page(offset));
+                        PlayerCommand::PageReady(session, offset, result)
+                    }
+                    QueueRequest::Resolve(step, mode, session) => {
+                        let result = source
+                            .as_mut()
+                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                            .and_then(|queue| {
+                                match step {
+                                    Step::Next(manual) if !queue.next(mode, manual) => {
+                                        return Ok(None);
+                                    }
+                                    Step::Previous => queue.previous(mode),
+                                    _ => {}
+                                }
+                                queue.current().map(Some)
+                            });
+                        PlayerCommand::Resolved { session, result }
+                    }
+                };
+                if output.send(reply).is_err() {
+                    break;
+                }
+            }
+        }))?;
+        self.send(PlayerCommand::LoadQueue {
+            queue: PlaybackQueue::single(track, index, total),
+            navigation: Some(Navigation {
+                session: Arc::new(()),
+                requests,
+                pending: 0,
+            }),
+            initial_seek_ms: 0,
+        })
+    }
+
+    pub fn request_queue_page(&self, offset: usize) -> Result<()> {
+        self.send(PlayerCommand::Page(offset))
     }
 
     pub fn pause(&self) -> Result<()> {
@@ -453,6 +525,25 @@ impl AudioWorker {
                     }
                     Ok(None) => self.stop_playback(true),
                     Err(err) => self.change_track(Err(err)),
+                }
+            }
+            PlayerCommand::Page(offset) => {
+                if let Some(nav) = &self.navigation {
+                    let _ = nav
+                        .requests
+                        .send(QueueRequest::Page(nav.session.clone(), offset));
+                }
+            }
+            PlayerCommand::PageReady(session, offset, result) => {
+                if self
+                    .navigation
+                    .as_ref()
+                    .is_some_and(|nav| Arc::ptr_eq(&nav.session, &session))
+                {
+                    let _ = self.event_tx.send(match result {
+                        Ok(items) => PlayerEvent::QueuePage { offset, items },
+                        Err(err) => PlayerEvent::Error(err.to_string()),
+                    });
                 }
             }
             PlayerCommand::Pause => {

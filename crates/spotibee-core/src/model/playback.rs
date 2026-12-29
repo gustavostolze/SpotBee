@@ -42,6 +42,14 @@ pub struct QueueItem {
     pub track: TrackSummary,
 }
 
+/// Ocorrência da sessão ativa. O ID independe da posição e do ID da música.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Occurrence {
+    pub id: i64,
+    pub position: usize,
+    pub track: TrackSummary,
+}
+
 /// Estado persistente do player no SQLite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackState {
@@ -93,6 +101,10 @@ pub enum PlayerEvent {
         track: TrackSummary,
         queue_index: usize,
         queue_len: usize,
+    },
+    QueuePage {
+        offset: usize,
+        items: Vec<Occurrence>,
     },
     PlaybackEnded,
     Error(String),
