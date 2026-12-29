@@ -45,7 +45,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 | **Cache de capas** | Em disco, deduplicado por hash `blake3` (nunca `BLOB` no SQLite) | Mantém o banco leve na RAM e evita armazenar a mesma capa várias vezes por álbum. |
 | **Scanner incremental** | `walkdir` + fast-path `(file_size, mtime_ns)` + `content_hash` (BLAKE3 parcial: 64 KB início + 64 KB fim + tamanho) + `scan_generation` | Re-scans quase instantâneos, baixo uso de memória, commits em lote e preservação de histórico/playlists ao mover ou renomear arquivos. |
 | **CLI da Fase 1** | Subcomandos diretos (`scan`, `list`, `search`, `info`, `play`) + controles de teclado leves via `crossterm` | Validação rápida fim a fim sem o peso de uma TUI completa (`ratatui`) nem complexidade de daemon. |
-| **UI Desktop (Fase 2)** | Nativa **100% em Rust** (`iced`, `slint`, `egui` ou `GPUI` — framework exato e direção visual serão escolhidos antes da Fase 2) | Máxima eficiência de memória e binário único; o core permanece 100% agnóstico por trás de `LibraryService` e `PlayerController`. |
+| **UI Desktop (Fase 2)** | Nativa **100% em Rust** com `egui` e `eframe` | Menor uso de CPU na rolagem e de memória residente no teste Linux frente ao Slint. o core permanece 100% agnóstico por trás de `LibraryService` e `PlayerController`. |
 | **Runtime / Concorrência** | `std::thread` + canais padrão + ring buffer lock-free `rtrb` (**sem `tokio` no core**) | Binário menor, menor consumo de RAM e arquitetura direta para I/O local + áudio real-time. |
 | **Padrões de engenharia** | Clean Architecture, Clean Code e regras do `AGENTS.md` | Isolamento estrito core/UI, zero alocação/lock/I/O no callback do `cpal`, zero `unwrap`/`expect` em produção, `thiserror` no core, `anyhow` nos binários, `tracing`, Conventional Commits em PT-BR. |
 
@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — Fase 1 estabilizada em Linux. A implementação original de `cb796dc` tinha 15 testes. Após a revisão, 26 testes passaram com Rust 1.89.0 e 1.101.0. A próxima decisão é escolher o framework e o layout do desktop.
+**Marco atual** — Fase 1 estabilizada em Linux. A implementação original de `cb796dc` tinha 15 testes. Após a revisão, 26 testes passaram com Rust 1.89.0 e 1.101.0. As PoCs foram encerradas com a escolha de egui. A Fase 2.1 é a próxima entrega.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -137,17 +137,37 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 ### Fase 2 — UI Desktop Mínima (Linux e Windows)
 
-**Decisões pendentes antes de iniciar a Fase 2:**
-- Escolher o framework Rust nativo (`iced`, `slint`, `egui` ou `GPUI`).
-- Definir a direção visual exata (alta densidade ergonômica estilo MusicBee com estética limpa/moderna).
+**PoCs encerradas.** Usar egui com eframe no Linux e no Windows. As [provas de conceito](pocs/desktop/README.md) ficaram visualmente próximas. No Linux, egui consumiu menos CPU na rolagem e menos memória residente. Falta validar o Windows. A versão da PoC exige Rust 1.95, enquanto o workspace principal declara 1.89. Resolver a compatibilidade ao criar o desktop.
 
-**Escopo planejado:**
-- Ao definir o contrato da UI, decidir se os snapshots de posição bastam e especificar consultas de detalhe de álbum e artista. Manter o acesso da interface restrito às fachadas.
-- Criar crate `crates/spotibee-desktop` consumindo exclusivamente `LibraryService` e `PlayerController`.
-- Lista/tabela de faixas com rolagem virtual/paginada (sem carregar toda a biblioteca em memória).
-- Busca instantânea (`FTS5`), painel de fila, exibição de capa sob demanda a partir do cache em disco e barra de controles básicos (play/pause, seek, volume, próxima/anterior).
-- Gestão de playlists básicas, atalhos de teclado e suporte inicial a bandeja do sistema / controles de mídia do SO (MPRIS no Linux, SMTC no Windows).
-- **Resync incremental automático em segundo plano** ao abrir o app (aproveitando `WAL` + fast-path `mtime`/`file_size`) e botão manual de atualização (`F5`), além de **pular automaticamente** faixas ausentes na fila (marcando `is_missing`) em vez de interromper a reprodução.
+#### 2.1 — Desktop, biblioteca real e reprodução
+
+- [ ] Criar `crates/spotibee-desktop` com egui e eframe. Usar a [tela da PoC](pocs/desktop/preview/egui.png) como referência. Não depender do catálogo sintético nem do áudio silencioso.
+- [ ] Acessar o core apenas por `LibraryService`, `PlayerController`, modelos e eventos. Avaliar snapshots de posição e documentar necessidades de consultas de álbum e artista.
+- [ ] Importar uma pasta pelo seletor do sistema. Mostrar progresso e erros sem bloquear a janela. Reimportar sem duplicar faixas e recuperar a biblioteca ao reabrir o app.
+- [ ] Exibir tabela virtualizada com paginação, busca FTS5 e capas sob demanda pelo cache. Evitar carregar a biblioteca inteira na memória.
+- [ ] Tocar uma faixa real selecionada. Mostrar posição e duração, permitir pausar, retomar, ajustar volume, buscar na faixa e avançar ou voltar. Delegar **Anterior** a `PlayerController::previous`. Depois de 3 segundos reinicia a faixa e até 3 segundos volta à anterior quando disponível.
+
+#### 2.2 — Controles completos, fila dinâmica e menu de contexto
+
+- [ ] Exibir a fila ativa, integrar os modos de repetição e manter a fila ao mudar a busca.
+- [ ] Abrir o menu da faixa com o botão direito. Oferecer **Reproduzir agora**, **Tocar a seguir** e **Adicionar ao fim da fila**. Inserir após a faixa atual ou ao fim sem interromper a reprodução nem perder as demais faixas.
+- [ ] Pular automaticamente arquivos ausentes, marcar `is_missing` e encerrar a reprodução se não houver próxima faixa disponível.
+
+#### 2.3 — Playlists e reordenação por arrastar e soltar
+
+- [ ] Criar playlists e incluir **Adicionar à playlist** no menu. Persistir a ordem após reabrir o app e permitir mover uma ocorrência de uma música repetida sem afetar as demais.
+- [ ] Arrastar e soltar faixas em playlists e na fila. Reordenar a fila sem alterar a playlist de origem, interromper a reprodução ou perder a posição.
+
+#### 2.4 — Personalização, atalhos e usabilidade
+
+- [ ] Permitir ajustar painéis e colunas e restaurar as preferências na próxima sessão.
+- [ ] Integrar atalhos de navegação e reprodução respeitando o foco dos campos de texto. Revisar legibilidade, seleção e feedback de arraste.
+
+#### 2.5 — Integração, otimização e estabilização
+
+- [ ] Integrar bandeja do sistema e controles de mídia via MPRIS no Linux e SMTC no Windows.
+- [ ] Atualizar a biblioteca incrementalmente em segundo plano ao abrir e com F5, aproveitando WAL e a comparação de data e tamanho.
+- [ ] Validar Linux e Windows com bibliotecas representativas. Medir inicialização, CPU, memória da fila ativa e das capas, rolagem e escala de tela. Verificar o áudio após reposicionamento em MP3 e cobrir regressões.
 
 ---
 
@@ -176,8 +196,6 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 ## 5. Como Retomar em um Novo Chat
 
-Se abrir uma nova conversa para continuar daqui, basta referenciar este arquivo:
+**Próximo marco — Fase 2.1.** As PoCs estão encerradas. O desktop definitivo ainda não foi iniciado.
 
-> *"Leia `ROADMAP.md`, `SPEC.md` e `AGENTS.md` e vamos alinhar a Fase 2 (escolha do framework UI nativo em Rust e direção visual) antes de iniciar a implementação de `crates/spotibee-desktop`."*
-
-**Próximo marco exato:** **Fase 2 — UI Desktop Mínima** (definir framework Rust + layout estilo MusicBee moderno e criar `crates/spotibee-desktop` consumindo `LibraryService` e `PlayerController`).
+> Leia AGENTS.md, ROADMAP.md e SPEC.md. Implemente somente a Fase 2.1 com egui e eframe. Confira a compatibilidade do Rust e use a PoC como referência visual. Valide o fluxo de importar, buscar, reproduzir e reabrir uma biblioteca de teste isolada. Registre as verificações realizadas e as pendências por plataforma.

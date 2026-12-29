@@ -8,7 +8,7 @@
 - Riqueza de metadados e organização de biblioteca (múltiplos artistas/gêneros, `album_artist`, múltiplos discos, capas deduplicadas, busca instantânea).
 - Separação estrita entre o **Core em Rust** e as **camadas de interface**, preparando o projeto para:
   - **Fase 1 (atual):** Core + CLI com subcomandos diretos e player leve no terminal.
-  - **Fase 2:** UI Desktop nativa 100% em Rust (ex.: `iced`, `slint`, `egui` ou `GPUI`) para Linux e Windows.
+  - **Fase 2:** UI Desktop nativa 100% em Rust com `egui` e `eframe` para Linux e Windows.
   - **Fase 3:** Recursos avançados (gapless playback, ReplayGain, EQ, smart playlists, file watcher).
   - **Fase 4:** Ponte nativa para Android (ex.: via `UniFFI` + serviço de mídia/AudioFocus/Oboe).
 

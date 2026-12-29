@@ -1,0 +1,217 @@
+import { ListView, AboutSlint } from "std-widgets.slint";
+
+export struct Entry {
+    uid: int, title: string, artist: string, album: string, duration: string, cover: int,
+}
+
+component Label inherits Text {
+    color: #f4f4f7;
+    font-size: 14px;
+    vertical-alignment: center;
+    overflow: elide;
+    wrap: no-wrap;
+}
+
+component Art inherits Rectangle {
+    in property <image> source;
+    height: self.width;
+    border-radius: 6px;
+    clip: true;
+    Image { source: root.source; width: 100%; height: 100%; }
+}
+
+component Bar inherits Rectangle {
+    in property <float> value;
+    callback adjust(float);
+    height: 24px;
+    Rectangle { width: 100%; height: 4px; border-radius: 2px; background: #393b44; }
+    Rectangle { x: 0; width: parent.width * root.value; height: 4px; border-radius: 2px; background: #ffbf41; }
+    Rectangle { x: parent.width * root.value - 5px; width: 10px; height: 10px; border-radius: 5px; background: #ffbf41; }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => { if e.kind == PointerEventKind.down { root.adjust(self.mouse-x/self.width); } }
+        moved => { if self.pressed { root.adjust(self.mouse-x/self.width); } }
+    }
+}
+
+component Grip inherits Rectangle {
+    callback shift(length);
+    width: 8px;
+    Rectangle { width: 1px; height: 100%; background: grip.has-hover ? #ffbf41 : #2e2f36; }
+    grip := TouchArea {
+        mouse-cursor: col-resize;
+        moved => { if self.pressed { root.shift(self.mouse-x - self.pressed-x); } }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Spotibee · Slint";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 1050px;
+    min-height: 680px;
+    background: #141519;
+
+    in property <[image]> assets;
+    in property <[string]> sections;
+    in property <[Entry]> tracks;
+    in property <[Entry]> queue;
+    in property <Entry> now;
+    in property <string> count-label;
+    in property <string> elapsed;
+    in property <string> error-message;
+    in property <float> progress;
+    in property <float> volume;
+    in property <bool> playing;
+    in property <bool> favorite;
+    private property <int> section: 0;
+    private property <length> left-size: 204px;
+    private property <length> right-size: 288px;
+    private property <length> body: self.height - 96px;
+
+    callback filter(int, string);
+    callback select-row(int);
+    callback select-next(int);
+    callback transport(int);
+    callback toggle-favorite();
+    callback seek(float);
+    callback change-volume(float);
+    callback tick();
+
+    in property <bool> benchmark;
+    private property <bool> scrolling: false;
+    public function scroll-to(offset: float) {
+        root.scrolling = true;
+        list.content-y = -offset * 1px;
+    }
+
+    Timer { interval: root.scrolling ? 16ms : 250ms; running: root.playing || root.benchmark; triggered => { root.tick(); } }
+
+    Rectangle {
+        x: 0; y: 0; width: root.left-size; height: root.body; background: #1a1b20;
+        Image { x: 21px; y: 23px; width: 34px; source: root.assets[10]; }
+        Label { x: 63px; y: 19px; height: 40px; text: "Spotibee"; font-size: 25px; font-weight: 700; }
+        Label { x: 24px; y: 94px; height: 20px; text: "BIBLIOTECA"; font-size: 12px; color: #9ea1ae; }
+        Label { x: 24px; y: 245px; height: 20px; text: "PLAYLISTS"; font-size: 12px; color: #9ea1ae; }
+        for name[i] in root.sections: Rectangle {
+            x: 12px; width: parent.width - 24px; height: 41px;
+            y: i < 2 ? 124px + i * 45px : 275px + (i - 2) * 48px;
+            border-radius: 8px;
+            background: root.section == i ? #3b3120 : nav.has-hover ? #2e2f36 : transparent;
+            Art { x: 12px; width: 23px; source: root.assets[[11,12,3,6,5][i]]; }
+            Label { x: 47px; text: name; font-size: 15px; color: root.section == i ? #ffbf41 : #caccd6; }
+            nav := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.section = i;
+                    search.text = "";
+                    root.filter(i, "");
+                    list.content-y = 0px;
+                }
+            }
+        }
+        Label { x: 24px; y: parent.height - 57px; height: 20px; text: "Sobre  /  Slint"; color: #caccd6; }
+        TouchArea {
+            x: 20px; y: parent.height - 62px; width: parent.width - 40px; height: 30px; mouse-cursor: pointer;
+            clicked => { about.show(); }
+        }
+        about := PopupWindow {
+            x: 12px; y: root.body - 200px; width: 300px; height: 135px;
+            Rectangle { background: #fafafa; AboutSlint {} }
+        }
+        Label { x: 24px; y: parent.height - 35px; height: 20px; text: "Áudio de teste silencioso"; color: #9ea1ae; font-size: 12px; }
+    }
+
+    library := Rectangle {
+        x: root.left-size + 24px; y: 0;
+        width: root.width - root.left-size - root.right-size - 48px; height: root.body;
+        Rectangle {
+            x: 0; y: 22px; height: 38px; width: 100%; border-radius: 8px; background: #24252c;
+            Image { x: 12px; width: 20px; source: root.assets[14]; }
+            if search.text == "": Label {
+                x: 43px; text: "Buscar músicas, artistas ou álbuns"; font-size: 15px; color: #9ea1ae;
+            }
+            search := TextInput {
+                x: 43px; width: parent.width - 50px; height: 100%;
+                vertical-alignment: center; single-line: true; font-size: 15px; color: #f4f4f7;
+                edited => { root.filter(root.section, self.text); list.content-y = 0px; }
+            }
+        }
+        Label { x: 0; y: 83px; height: 40px; text: root.sections[root.section]; font-size: 27px; font-weight: 700; }
+        Label { y: 84px; height: 40px; width: 100%; horizontal-alignment: right; text: root.count-label; color: #9ea1ae; }
+        for text[i] in ["#", "TÍTULO", "ARTISTA", "ÁLBUM"]: Label {
+            x: [6px, 44px, parent.width * 0.433, parent.width * 0.685][i];
+            y: 139px; height: 20px; text: text; font-size: 12px; color: #9ea1ae;
+        }
+        Image { x: parent.width - 29px; y: 140px; width: 18px; source: root.assets[20]; }
+        Rectangle { x: 0; y: 168px; height: 1px; width: 100%; background: #2e2f36; }
+        if root.tracks.length == 0: Label { x: 0; y: 196px; text: "Nenhuma faixa encontrada."; color: #9ea1ae; }
+        list := ListView {
+            x: -8px; y: 170px; width: parent.width + 28px; height: parent.height - 170px;
+            horizontal-scrollbar-policy: always-off;
+            for track[i] in root.tracks: Rectangle {
+                width: list.visible-width; height: 50px;
+                private property <bool> active: track.uid == root.now.uid;
+                Rectangle {
+                    height: 48px; width: 100%; border-radius: 6px;
+                    background: parent.active ? #392f20 : row.has-hover ? #2e2f36 : transparent;
+                }
+                if self.active: Image { x: 8px; width: 20px; source: root.assets[21]; }
+                if !self.active: Label { x: 8px; text: i + 1; font-size: i >= 99999 ? 10px : 12px; color: #9ea1ae; }
+                Art { x: 52px; width: 34px; source: root.assets[track.cover]; }
+                Label { x: 98px; width: library.width * 0.433 - 98px; text: track.title; color: parent.active ? #ffbf41 : #f4f4f7; }
+                Label { x: 8px + library.width * 0.433; width: library.width * 0.252 - 7px; text: track.artist; color: #caccd6; }
+                Label { x: 8px + library.width * 0.685; width: library.width * 0.315 - 52px; text: track.album; color: #9ea1ae; }
+                Label { x: library.width - 28px; text: track.duration; color: #9ea1ae; }
+                row := TouchArea { mouse-cursor: pointer; clicked => { root.select-row(i); } }
+            }
+        }
+    }
+
+    Rectangle {
+        x: root.width - root.right-size; y: 0; width: root.right-size; height: root.body; background: #1a1b20;
+        Label { x: 22px; y: 20px; height: 40px; text: "Tocando agora"; font-size: 18px; font-weight: 600; }
+        Image { x: parent.width - 46px; y: 28px; width: 23px; source: root.assets[21]; }
+        cover := Art { y: 76px; width: min(parent.width - 44px, root.body - 360px); source: root.assets[root.now.cover]; }
+        private property <length> top: cover.y + cover.height;
+        Label { x: 22px; y: parent.top + 18px; width: parent.width - 75px; height: 30px; text: root.now.title; font-size: 19px; font-weight: 600; }
+        Label { x: 22px; y: parent.top + 49px; height: 20px; text: root.now.artist; font-size: 15px; color: #9ea1ae; }
+        Image { x: parent.width - 48px; y: parent.top + 28px; width: 22px; source: root.assets[root.favorite ? 13 : 12]; }
+        TouchArea { x: parent.width - 56px; y: parent.top + 20px; width: 38px; height: 38px; mouse-cursor: pointer; clicked => { root.toggle-favorite(); } }
+        Rectangle { x: 22px; y: parent.top + 86px; width: parent.width - 44px; height: 1px; background: #2e2f36; }
+        Label { x: 22px; y: parent.top + 100px; height: 30px; text: "A seguir"; font-size: 17px; font-weight: 600; }
+        Image { x: parent.width - 46px; y: parent.top + 103px; width: 22px; source: root.assets[22]; }
+        for item[i] in root.queue: Rectangle {
+            x: 14px; y: parent.top + 136px + i * 56px; width: parent.width - 28px; height: 50px;
+            visible: self.y + 48px <= root.body;
+            background: queued.has-hover ? #2e2f36 : transparent; border-radius: 6px;
+            Art { x: 8px; width: 40px; source: root.assets[item.cover]; }
+            Label { x: 59px; y: 5px; width: parent.width - 100px; height: 20px; text: item.title; }
+            Label { x: 59px; y: 25px; height: 20px; text: item.artist; font-size: 13px; color: #9ea1ae; }
+            Label { x: parent.width - 40px; text: item.duration; font-size: 13px; color: #9ea1ae; }
+            queued := TouchArea { mouse-cursor: pointer; clicked => { root.select-next(i+1); } }
+        }
+    }
+    Grip { x: root.left-size - 4px; y: 0; height: root.body; shift(dx) => { root.left-size = clamp(root.left-size + dx,182px,242px); } }
+    Grip { x: root.width - root.right-size - 4px; y: 0; height: root.body; shift(dx) => { root.right-size = clamp(root.right-size - dx,258px,330px); } }
+
+    Rectangle {
+        y: root.body; height: 96px; width: 100%; background: #1e1f25;
+        Rectangle { y: 0; width: 100%; height: 1px; background: #2e2f36; }
+        Art { x: 24px; width: 60px; source: root.assets[root.now.cover]; }
+        Label { x: 99px; width: parent.width * 0.305 - 133px; y: 27px; height: 20px; text: root.now.title; font-size: 16px; font-weight: 600; }
+        Label { x: 99px; y: 49px; height: 20px; text: root.now.artist; color: #9ea1ae; }
+        for icon[i] in [15, root.playing ? 17 : 16, 18]: Rectangle {
+            y: 11px; x: parent.width/2 - 21px + (i - 1)*62px; width: 42px; height: 42px; border-radius: 21px;
+            background: i == 1 ? #ffbf41 : control.has-hover ? #2e2f36 : transparent;
+            Image { width: 24px; source: root.assets[icon]; }
+            control := TouchArea { mouse-cursor: pointer; clicked => { root.transport(i); } }
+        }
+        Label { x: parent.width * 0.305 - 45px; y: 62px; height: 20px; text: root.elapsed; font-size: 13px; color: #caccd6; }
+        Bar { y: 60px; width: parent.width * 0.39; value: root.progress; adjust(v) => { root.seek(v); } }
+        Label { x: parent.width * 0.695 + 16px; y: 62px; height: 20px; text: root.now.duration; font-size: 13px; color: #caccd6; }
+        Image { x: parent.width - 187px; width: 24px; source: root.assets[19]; }
+        Bar { x: parent.width - 150px; width: 120px; value: root.volume; adjust(v) => { root.change-volume(v); } }
+    }
+    if root.error-message != "": Label { x: 16px; y: root.body - 26px; text: root.error-message; color: #ff8888; }
+}
