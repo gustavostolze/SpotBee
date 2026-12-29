@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lofty::picture::{MimeType, Picture, PictureType};
 use tracing::debug;
@@ -26,34 +26,70 @@ const EXTERNAL_COVER_NAMES: &[&str] = &[
     "Front.jpg",
 ];
 
-/// Extrai a melhor capa disponível (embutida na faixa ou externa na pasta) e salva no cache deduplicado.
+/// Mantém apenas a última pasta visitada para evitar reler a capa por faixa.
+#[derive(Default)]
+pub(crate) struct FolderArtwork {
+    directory: Option<PathBuf>,
+    artwork: Option<ArtworkRecordInput>,
+}
+
+impl FolderArtwork {
+    pub fn external(
+        &mut self,
+        path: &Path,
+        cache_dir: &Path,
+    ) -> Result<Option<&ArtworkRecordInput>> {
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        if self.directory.as_deref() != Some(parent) {
+            self.artwork = read_external(parent, cache_dir)?;
+            self.directory = Some(parent.to_path_buf());
+        }
+        Ok(self.artwork.as_ref())
+    }
+
+    pub fn resolve(
+        &mut self,
+        path: &Path,
+        pictures: &[Picture],
+        cache_dir: &Path,
+    ) -> Result<(Option<ArtworkRecordInput>, bool)> {
+        if let Some(pic) = select_best_picture(pictures).filter(|pic| !pic.data().is_empty()) {
+            let bytes = pic.data();
+            let (mime, ext) = mime_and_ext_from_lofty(pic.mime_type(), bytes);
+            return Ok((Some(store_in_cache(bytes, mime, ext, cache_dir)?), true));
+        }
+        Ok((self.external(path, cache_dir)?.cloned(), false))
+    }
+}
+
+fn read_external(parent: &Path, cache_dir: &Path) -> Result<Option<ArtworkRecordInput>> {
+    for candidate in EXTERNAL_COVER_NAMES {
+        let candidate_path = parent.join(candidate);
+        match fs::metadata(&candidate_path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err.into()),
+        }
+        let bytes = fs::read(&candidate_path)?;
+        if !bytes.is_empty() {
+            let (mime, ext) = detect_mime_from_bytes_or_ext(&candidate_path, &bytes);
+            return store_in_cache(&bytes, mime, ext, cache_dir).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 pub fn resolve_and_cache_artwork(
     track_path: &Path,
     embedded_pictures: &[Picture],
     cache_dir: &Path,
 ) -> Result<Option<ArtworkRecordInput>> {
-    if let Some(pic) = select_best_picture(embedded_pictures) {
-        let bytes = pic.data();
-        if !bytes.is_empty() {
-            let (mime, ext) = mime_and_ext_from_lofty(pic.mime_type(), bytes);
-            return store_in_cache(bytes, mime, ext, cache_dir).map(Some);
-        }
-    }
-
-    if let Some(parent) = track_path.parent() {
-        for candidate in EXTERNAL_COVER_NAMES {
-            let candidate_path = parent.join(candidate);
-            if candidate_path.is_file() {
-                let bytes = fs::read(&candidate_path)?;
-                if !bytes.is_empty() {
-                    let (mime, ext) = detect_mime_from_bytes_or_ext(&candidate_path, &bytes);
-                    return store_in_cache(&bytes, mime, ext, cache_dir).map(Some);
-                }
-            }
-        }
-    }
-
-    Ok(None)
+    Ok(FolderArtwork::default()
+        .resolve(track_path, embedded_pictures, cache_dir)?
+        .0)
 }
 
 fn select_best_picture(pictures: &[Picture]) -> Option<&Picture> {
@@ -132,6 +168,26 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn prioriza_embutida_mesmo_com_capa_externa_em_cache() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let track = dir.path().join("teste.mp3");
+        fs::write(dir.path().join("cover.jpg"), [0xff, 0xd8, 0xff, 1]).unwrap();
+        let mut folder = FolderArtwork::default();
+        let (external, embedded) = folder.resolve(&track, &[], &cache).unwrap();
+        assert!(!embedded);
+        let picture = Picture::new_unchecked(
+            PictureType::CoverFront,
+            Some(MimeType::Jpeg),
+            None,
+            vec![0xff, 0xd8, 0xff, 2],
+        );
+        let (internal, embedded) = folder.resolve(&track, &[picture], &cache).unwrap();
+        assert!(embedded);
+        assert_ne!(external.unwrap().hash, internal.unwrap().hash);
+    }
 
     #[test]
     fn deduplica_capas_externas_no_cache_por_hash() {

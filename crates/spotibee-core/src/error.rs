@@ -29,6 +29,9 @@ pub enum SpotibeeError {
     #[error("recurso não encontrado: {0}")]
     NotFound(String),
 
+    #[error("varredura já em andamento para a raiz {0}")]
+    ScanInProgress(i64),
+
     #[error("entrada inválida: {0}")]
     InvalidInput(String),
 

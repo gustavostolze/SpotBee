@@ -96,6 +96,20 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
     assert_eq!(service.get_playlist_tracks("Treino").unwrap().len(), 1);
     assert_eq!(service.get_playlist_tracks("Estudo").unwrap().len(), 1);
 
+    service
+        .add_track_to_playlist("Treino", nebulosa_id)
+        .unwrap();
+    assert_eq!(
+        service.get_playlist_page("Treino", 1, 1).unwrap()[0].id,
+        nebulosa_id
+    );
+    assert!(
+        service
+            .get_playlist_page("Treino", 1, 2)
+            .unwrap()
+            .is_empty()
+    );
+
     // Fila e estado de reprodução persistem entre reinicializações do LibraryService.
     let ids: Vec<i64> = all.iter().map(|t| t.id).collect();
     service.replace_queue(&ids).unwrap();
@@ -113,6 +127,10 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
 
     let reopened = LibraryService::open(&config).unwrap();
     assert_eq!(reopened.load_queue().unwrap().len(), 2);
+    let page = reopened.load_queue_page(1, 1).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].position, 1);
+    assert_eq!(page[0].track.id, ids[1]);
     let state = reopened.load_playback_state().unwrap();
     assert_eq!(state.current_position, Some(1));
     assert_eq!(state.seek_ms, 150);

@@ -1,4 +1,4 @@
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -192,8 +192,14 @@ impl PlayerController {
     }
 
     /// Consome o próximo evento disponível sem bloquear.
-    pub fn try_recv_event(&self) -> Option<PlayerEvent> {
-        self.event_rx.try_recv().ok()
+    pub fn try_recv_event(&self) -> Result<Option<PlayerEvent>> {
+        match self.event_rx.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(SpotibeeError::Audio(
+                "thread de áudio encerrada inesperadamente".to_string(),
+            )),
+        }
     }
 
     fn send(&self, cmd: PlayerCommand) -> Result<()> {
@@ -650,5 +656,27 @@ impl AudioWorker {
             .map(|o| o.sample_rate)
             .unwrap_or(44_100);
         guard.repeat_mode = self.queue.repeat_mode();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distingue_canal_vazio_de_thread_encerrada() {
+        let mut controller = PlayerController::new(1.0).unwrap();
+        assert_eq!(controller.try_recv_event().unwrap(), None);
+        controller.send(PlayerCommand::Shutdown).unwrap();
+        controller.worker.take().unwrap().join().unwrap();
+        assert_eq!(
+            controller.try_recv_event().unwrap(),
+            Some(PlayerEvent::StateChanged(PlaybackStatus::Stopped))
+        );
+        assert!(matches!(
+            controller.try_recv_event(),
+            Err(SpotibeeError::Audio(_))
+        ));
     }
 }

@@ -11,7 +11,7 @@ use lofty::tag::Tag;
 
 use crate::db::library_repo::{ArtistEntryInput, ScannedTrackInput};
 use crate::error::{Result, SpotibeeError};
-use crate::metadata::artwork::resolve_and_cache_artwork;
+use crate::metadata::artwork::FolderArtwork;
 use crate::model::{ArtistRole, AudioProperties, ExtraTag, ReplayGain};
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac"];
@@ -31,6 +31,24 @@ pub fn extract_track_metadata(
     mtime_ns: i64,
     content_hash: String,
     artwork_cache_dir: &Path,
+) -> Result<ScannedTrackInput> {
+    extract_with_folder_artwork(
+        path,
+        file_size,
+        mtime_ns,
+        content_hash,
+        artwork_cache_dir,
+        &mut FolderArtwork::default(),
+    )
+}
+
+pub(crate) fn extract_with_folder_artwork(
+    path: &Path,
+    file_size: i64,
+    mtime_ns: i64,
+    content_hash: String,
+    artwork_cache_dir: &Path,
+    folder: &mut FolderArtwork,
 ) -> Result<ScannedTrackInput> {
     let tagged_file = Probe::open(path)
         .map_err(|err| SpotibeeError::Metadata {
@@ -104,7 +122,7 @@ pub fn extract_track_metadata(
     let replay_gain = tag.map(extract_replay_gain).unwrap_or_default();
 
     let embedded_pictures = tag.map(Tag::pictures).unwrap_or(&[]);
-    let artwork = resolve_and_cache_artwork(path, embedded_pictures, artwork_cache_dir)?;
+    let (artwork, artwork_embedded) = folder.resolve(path, embedded_pictures, artwork_cache_dir)?;
 
     Ok(ScannedTrackInput {
         path: path.to_path_buf(),
@@ -126,6 +144,7 @@ pub fn extract_track_metadata(
         genres,
         extra_tags,
         artwork,
+        artwork_embedded,
         audio,
         replay_gain,
     })

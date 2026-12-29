@@ -9,10 +9,16 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../../migrations/0001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("../../migrations/0002_artwork_source.sql"),
+    },
+];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
@@ -24,17 +30,15 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     )?;
 
     for migration in MIGRATIONS {
-        let already_applied: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-            params![migration.version],
-            |row| row.get(0),
-        )?;
-
-        if already_applied {
+        if is_applied(conn, migration.version)? {
             continue;
         }
 
-        let tx = conn.transaction()?;
+        // Outro processo pode ter aplicado a versão enquanto esperávamos a escrita.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if is_applied(&tx, migration.version)? {
+            continue;
+        }
         tx.execute_batch(migration.sql)
             .map_err(|err| SpotibeeError::Migration {
                 version: migration.version,
@@ -53,10 +57,50 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn is_applied(conn: &Connection, version: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        params![version],
+        |row| row.get(0),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atualiza_banco_v1_preservando_faixas_e_origem_desconhecida() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0].sql).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES (1, 0);
+             INSERT INTO library_roots VALUES (1, '/test', 0, NULL);
+             INSERT INTO artwork (id, hash, mime_type, byte_size, cache_path, created_at)
+             VALUES (1, 'hash', 'image/jpeg', 10, '/cache', 0);
+             INSERT INTO tracks (root_id, path, file_size, mtime_ns, content_hash, scan_generation,
+                                 title, artwork_id, duration_ms, codec, added_at, updated_at)
+             VALUES (1, '/test/a', 10, 1, 'a', 1, 'A', 1, 20, 'wav', 0, 0),
+                    (1, '/test/b', 10, 1, 'b', 1, 'B', NULL, 20, 'wav', 0, 0);"
+        ).unwrap();
+        run_migrations(&mut conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT artwork_id, artwork_embedded FROM tracks ORDER BY id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<bool>>(1)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows, [(Some(1), None), (None, Some(false))]);
+    }
 
     #[test]
     fn migrations_sao_idempotentes() {

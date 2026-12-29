@@ -17,7 +17,13 @@ pub enum PlaylistAction {
     /// Adiciona uma faixa à playlist pelo ID (sem duplicar o arquivo no disco).
     Add { playlist: String, track_id: i64 },
     /// Exibe as faixas de uma playlist.
-    Show { playlist: String },
+    Show {
+        playlist: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
 }
 
 pub fn run(library: &LibraryService, action: PlaylistAction) -> Result<()> {
@@ -51,9 +57,31 @@ pub fn run(library: &LibraryService, action: PlaylistAction) -> Result<()> {
                 pos + 1
             );
         }
-        PlaylistAction::Show { playlist } => {
-            let tracks = library.get_playlist_tracks(&playlist)?;
-            print_track_table(&tracks);
+        PlaylistAction::Show {
+            playlist,
+            limit,
+            mut offset,
+        } => {
+            let mut remaining = limit.unwrap_or(u32::MAX);
+            let mut first = true;
+            loop {
+                let page_size = remaining.min(250);
+                let tracks = library.get_playlist_page(&playlist, page_size, offset)?;
+                if first {
+                    print_track_table(&tracks);
+                    first = false;
+                } else {
+                    crate::format::print_track_rows(&tracks);
+                }
+                if tracks.len() < page_size as usize || remaining == page_size {
+                    break;
+                }
+                remaining -= page_size;
+                let Some(next) = offset.checked_add(page_size) else {
+                    break;
+                };
+                offset = next;
+            }
         }
     }
     Ok(())

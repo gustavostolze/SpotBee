@@ -56,18 +56,19 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual:** **Fase 1 concluída e validada ponta a ponta** (`spotibee-core` + `spotibee-cli`, 15 testes verdes, `cargo fmt` e `cargo clippy -D warnings` limpos, reprodução validada nos 5 codecs: MP3, FLAC, OGG Vorbis, WAV e M4A/AAC).
+**Marco atual** — Fase 1 estabilizada em Linux. A implementação original de `cb796dc` tinha 15 testes. Após a revisão, 26 testes passaram com Rust 1.89.0 e 1.101.0. A próxima decisão é escolher o framework e o layout do desktop.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
 - `SPEC.md`, `AGENTS.md`, `ROADMAP.md`, `Cargo.toml`, `.gitignore`.
-- `crates/spotibee-core/` — fachada `LibraryService` e `PlayerController`, erros tipados (`thiserror`), `config`, `model`, `db` (SQLite `bundled` + `FTS5` + migração `0001_initial.sql`), `metadata` (`lofty` + cache de capas deduplicado por `blake3`), `scanner` (incremental `walkdir` + `mtime`/`size`/hash parcial + detecção de movimentação), `queue` e `audio` (`symphonia` + `PcmConverter` + `rtrb` + `cpal`).
+- `crates/spotibee-core/` — fachada `LibraryService` e `PlayerController`, erros tipados (`thiserror`), `config`, `model`, `db` (SQLite `bundled` + `FTS5` + migrações `0001_initial.sql` e `0002_artwork_source.sql`), `metadata` (`lofty` + cache de capas deduplicado por `blake3`), `scanner` (incremental `walkdir` + `mtime`/`size`/hash parcial + detecção de movimentação), `queue` e `audio` (`symphonia` + `PcmConverter` + `rtrb` + `cpal`).
 - `crates/spotibee-cli/` — binário `spotibee` (`scan`, `list`, `search`, `info`, `play`, `playlist`) + player leve no terminal (`crossterm`).
 
 - Repositório Git inicializado com o commit de fechamento da Fase 1.
 
 ### Ambiente validado na máquina (Linux — Ubuntu 26.04.1 LTS)
 
+- Versão mínima do workspace elevada para Rust 1.89.0, exigida por `ogg_pager 0.7.2` no lockfile e compatível com o bloqueio por arquivo usado no scanner.
 - `rustc 1.101.0` (instalado via `rustup` em `~/.cargo/bin`)
 - `cargo 1.101.0`
 - `rustfmt 1.12.0-stable`
@@ -116,6 +117,20 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
   - Validado ponta a ponta nos 5 codecs (`.mp3`, `.flac`, `.ogg`, `.wav`, `.m4a`), re-scan incremental, playlists e reprodução contínua da fila direto do SQLite.
   - Aprovados com zero warnings: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` e `cargo test --workspace` (15 testes passando).
 
+#### Estabilização da Fase 1 · 29/12/2026
+
+- [x] **Proteger o catálogo.** Se houver erro de acesso, leitura ou extração, o scanner preserva os lotes válidos, avisa na CLI e suspende a marcação de ausentes e o `--prune` de toda a raiz. O horário da última varredura completa é preservado. Resolver os erros e repetir o scan para reconciliar exclusões reais. Uma segunda varredura simultânea da mesma raiz recebe `ScanInProgress`. O bloqueio do SO usa um arquivo `library.db.scan-<id>.lock` ao lado do banco e termina ao fechar o arquivo.
+- [x] **Atualizar metadados.** Ao mover, o scanner relê tags e capa e mantém ID, histórico e playlists. O nome novo vira título apenas na ausência de título explícito. A busca FTS5 separa termos com pontuação, como em `alpha-beta`.
+- [x] **Sincronizar capas.** A migração 0002 registra a origem da capa. Na primeira varredura após atualizar, as faixas com capa antiga passam por uma releitura para identificar a origem. As seguintes detectam adição, troca e remoção de imagem externa sem reabrir o áudio inalterado. Capas embutidas têm prioridade.
+- [x] **Estabilizar reprodução.** A conversão de 192 para 32 kHz mantém a fase em blocos curtos sem descartar além das amostras disponíveis. `PlayerController::try_recv_event` agora retorna `Result<Option<PlayerEvent>>` e distingue fila vazia de desconexão da thread.
+- [x] **Preservar a sessão.** A CLI confirma fila e estado juntos após o primeiro `TrackChanged`. Uma falha inicial de arquivo ou saída mantém a sessão anterior. A inclusão em playlist também é transacional. A retomada considera lacunas nas posições após remoções.
+- [x] **Paginar consultas.** `LibraryService::get_playlist_page` e `load_queue_page` aceitam limite e deslocamento. `playlist show <nome> [--limit N] [--offset N]` imprime em lotes de até 250 faixas. A fila ativa da engine ainda mantém os resumos em memória.
+- [x] **Validar.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` e build release aprovados. São 24 testes unitários do core e duas integrações, uma do core e uma da CLI. A atualização de um banco temporário criado com o binário anterior preservou IDs, estatísticas, playlist e fila.
+
+**Verificação em Linux.** A CLI reproduziu amostras sintéticas em MP3, FLAC, OGG Vorbis, WAV, M4A/AAC e AAC avulso com volume zero. A transição de 32 para 192 kHz em uma saída de 32 kHz concluiu a fila. Em release, um scan de 10.000 WAVs curtos sem capas levou 0,74 s e o segundo levou 0,17 s. Os picos de RSS foram 10.464 e 9.560 KiB. Uma execução local serve como referência inicial.
+
+**A verificar no desktop.** Medir uma biblioteca representativa com tags e capas, memória da fila ativa, CPU em reprodução e comportamento em Windows. No teste de MP3, pausa, avanço de 5 s e retomada funcionaram. O Symphonia registrou `invalid main_data_begin` durante o reposicionamento. Falta avaliar se há efeito audível.
+
 **Critério de pronto da Fase 1:** executar `spotibee scan <pasta>`, `spotibee search <termo>` e `spotibee play <id|termo>` tocando `.mp3`/`.flac` lidos do SQLite com controles de teclado estáveis, re-scan incremental rápido e toda a suíte (`fmt`, `clippy`, `test`) verde.
 
 ---
@@ -127,6 +142,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 - Definir a direção visual exata (alta densidade ergonômica estilo MusicBee com estética limpa/moderna).
 
 **Escopo planejado:**
+- Ao definir o contrato da UI, decidir se os snapshots de posição bastam e especificar consultas de detalhe de álbum e artista. Manter o acesso da interface restrito às fachadas.
 - Criar crate `crates/spotibee-desktop` consumindo exclusivamente `LibraryService` e `PlayerController`.
 - Lista/tabela de faixas com rolagem virtual/paginada (sem carregar toda a biblioteca em memória).
 - Busca instantânea (`FTS5`), painel de fila, exibição de capa sob demanda a partir do cache em disco e barra de controles básicos (play/pause, seek, volume, próxima/anterior).

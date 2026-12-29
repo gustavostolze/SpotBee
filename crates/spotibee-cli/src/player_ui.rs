@@ -36,10 +36,11 @@ impl Drop for RawModeGuard {
 
 /// Executa o loop interativo leve do player no terminal (sem framework TUI).
 pub fn run_player_loop(
-    library: &LibraryService,
+    library: &mut LibraryService,
     controller: &PlayerController,
+    track_ids: &[i64],
     shuffle: bool,
-) -> Result<PlaybackState> {
+) -> Result<()> {
     let is_tty = io::stdout().is_terminal();
     let _raw_guard = RawModeGuard::enter();
 
@@ -50,14 +51,27 @@ pub fn run_player_loop(
     }
 
     let mut last_rendered = String::new();
+    let mut started = false;
     let mut exit_requested = false;
     let mut fatal_error: Option<String> = None;
 
     while !exit_requested {
-        while let Some(ev) = controller.try_recv_event() {
+        while let Some(ev) = controller.try_recv_event()? {
             match ev {
-                PlayerEvent::TrackChanged { track, .. } => {
-                    let _ = library.record_track_played(track.id);
+                PlayerEvent::TrackChanged {
+                    track, queue_index, ..
+                } => {
+                    if !started {
+                        let mut state = playback_state(&controller.snapshot(), shuffle);
+                        // Uma faixa curta pode ter acabado antes do consumo do evento.
+                        if state.current_position != Some(queue_index) {
+                            state.current_position = Some(queue_index);
+                            state.seek_ms = 0;
+                        }
+                        library.save_playback_session(track_ids, &state)?;
+                        started = true;
+                    }
+                    library.record_track_played(track.id)?;
                 }
                 PlayerEvent::PlaybackEnded => {
                     exit_requested = true;
@@ -146,13 +160,20 @@ pub fn run_player_loop(
         anyhow::bail!("{err_msg}");
     }
 
-    Ok(PlaybackState {
+    if started {
+        library.save_playback_state(&playback_state(&final_snap, shuffle))?;
+    }
+    Ok(())
+}
+
+fn playback_state(final_snap: &PlaybackSnapshot, shuffle: bool) -> PlaybackState {
+    PlaybackState {
         current_position: final_snap.queue_index,
         seek_ms: final_snap.position_ms,
         volume: final_snap.volume,
         repeat_mode: final_snap.repeat_mode,
         shuffle,
-    })
+    }
 }
 
 fn render_status_line(snap: &PlaybackSnapshot) -> String {

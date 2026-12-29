@@ -45,6 +45,7 @@ pub fn run(library: &mut LibraryService, path: &Path, prune: bool) -> Result<()>
     }
     if report.failed > 0 {
         println!("  Erros de leitura    : {}", report.failed);
+        println!("Varredura incompleta. Nenhuma faixa foi marcada como ausente ou removida.");
     }
 
     Ok(())

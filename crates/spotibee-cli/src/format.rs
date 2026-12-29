@@ -41,6 +41,10 @@ pub fn print_track_table(tracks: &[TrackSummary]) {
     );
     println!("{}", "-".repeat(106));
 
+    print_track_rows(tracks);
+}
+
+pub fn print_track_rows(tracks: &[TrackSummary]) {
     for track in tracks {
         let artist = track.artist.as_deref().unwrap_or("-");
         let album = track.album.as_deref().unwrap_or("-");

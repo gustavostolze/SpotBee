@@ -13,6 +13,9 @@ use crate::model::{
 #[derive(Debug, Clone)]
 pub struct ExistingTrackRow {
     pub id: i64,
+    pub root_id: i64,
+    pub artwork_embedded: Option<bool>,
+    pub artwork_hash: Option<String>,
     pub file_size: i64,
     pub mtime_ns: i64,
     pub content_hash: String,
@@ -58,6 +61,7 @@ pub struct ScannedTrackInput {
     pub genres: Vec<String>,
     pub extra_tags: Vec<ExtraTag>,
     pub artwork: Option<ArtworkRecordInput>,
+    pub artwork_embedded: bool,
     pub audio: AudioProperties,
     pub replay_gain: ReplayGain,
 }
@@ -112,7 +116,8 @@ pub fn find_existing_track_meta(
     let path_str = path_to_str(path)?;
     let row = conn
         .query_row(
-            "SELECT id, file_size, mtime_ns, content_hash FROM tracks WHERE path = ?1",
+            "SELECT t.id, t.file_size, t.mtime_ns, t.content_hash, t.root_id, t.artwork_embedded, a.hash
+             FROM tracks t LEFT JOIN artwork a ON a.id = t.artwork_id WHERE t.path = ?1",
             params![path_str],
             |row| {
                 Ok(ExistingTrackRow {
@@ -120,6 +125,9 @@ pub fn find_existing_track_meta(
                     file_size: row.get(1)?,
                     mtime_ns: row.get(2)?,
                     content_hash: row.get(3)?,
+                    root_id: row.get(4)?,
+                    artwork_embedded: row.get(5)?,
+                    artwork_hash: row.get(6)?,
                 })
             },
         )
@@ -175,27 +183,26 @@ pub fn touch_track_generation(
     Ok(())
 }
 
-pub fn relocate_track(
+pub fn update_external_artwork(
     conn: &Connection,
     track_id: i64,
-    new_path: &Path,
-    new_mtime_ns: i64,
-    generation: i64,
+    artwork: Option<&ArtworkRecordInput>,
 ) -> Result<()> {
-    let path_str = path_to_str(new_path)?;
+    let now = unix_timestamp_secs();
+    let artwork_id = artwork
+        .map(|art| upsert_artwork(conn, art, now))
+        .transpose()?;
     conn.execute(
-        "UPDATE tracks
-         SET path = ?1, mtime_ns = ?2, scan_generation = ?3, is_missing = 0, updated_at = ?4
-         WHERE id = ?5",
-        params![
-            path_str,
-            new_mtime_ns,
-            generation,
-            unix_timestamp_secs(),
-            track_id
-        ],
+        "UPDATE tracks SET artwork_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![artwork_id, now, track_id],
     )?;
-    refresh_track_fts_from_db(conn, track_id)?;
+    if let Some(id) = artwork_id {
+        conn.execute(
+            "UPDATE albums SET artwork_id = ?1
+             WHERE id = (SELECT album_id FROM tracks WHERE id = ?2) AND artwork_id IS NULL",
+            params![id, track_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -292,6 +299,7 @@ pub fn upsert_scanned_track(
                 replaygain_album_db = ?24,
                 replaygain_track_peak = ?25,
                 replaygain_album_peak = ?26,
+                artwork_embedded = ?29,
                 updated_at = ?27
              WHERE id = ?28",
             params![
@@ -323,6 +331,7 @@ pub fn upsert_scanned_track(
                 input.replay_gain.album_peak,
                 now,
                 id,
+                input.artwork_embedded,
             ],
         )?;
         id
@@ -334,14 +343,14 @@ pub fn upsert_scanned_track(
                 track_number, track_total, disc_number, disc_total, year, artwork_id,
                 duration_ms, sample_rate, channels, bit_depth, bitrate_kbps, codec,
                 replaygain_track_db, replaygain_album_db, replaygain_track_peak, replaygain_album_peak,
-                added_at, updated_at
+                added_at, updated_at, artwork_embedded
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, 0,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21, ?22,
                 ?23, ?24, ?25, ?26,
-                ?27, ?28
+                ?27, ?28, ?29
              )",
             params![
                 root_id,
@@ -372,6 +381,7 @@ pub fn upsert_scanned_track(
                 input.replay_gain.album_peak,
                 now,
                 now,
+                input.artwork_embedded,
             ],
         )?;
         conn.last_insert_rowid()
@@ -452,17 +462,17 @@ pub fn reconcile_missing(
     prune: bool,
 ) -> Result<(u64, u64)> {
     if prune {
-        let mut stmt =
-            conn.prepare("SELECT id FROM tracks WHERE root_id = ?1 AND scan_generation < ?2")?;
-        let ids: Vec<i64> = stmt
-            .query_map(params![root_id, generation], |row| row.get(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        for id in &ids {
-            conn.execute("DELETE FROM tracks_fts WHERE rowid = ?1", params![id])?;
-            conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
-        }
-        let pruned = u64::try_from(ids.len()).unwrap_or(0);
+        conn.execute(
+            "DELETE FROM tracks_fts WHERE rowid IN (
+                SELECT id FROM tracks WHERE root_id = ?1 AND scan_generation < ?2
+            )",
+            params![root_id, generation],
+        )?;
+        let removed = conn.execute(
+            "DELETE FROM tracks WHERE root_id = ?1 AND scan_generation < ?2",
+            params![root_id, generation],
+        )?;
+        let pruned = u64::try_from(removed).unwrap_or(0);
         Ok((0, pruned))
     } else {
         let updated = conn.execute(
@@ -784,38 +794,40 @@ pub fn find_playlist_id_by_name(conn: &Connection, name: &str) -> Result<Option<
 }
 
 pub fn add_track_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1)",
-        params![track_id],
-        |row| row.get(0),
-    )?;
-    if !exists {
-        return Err(SpotibeeError::NotFound(format!(
-            "faixa id={track_id} não encontrada"
-        )));
-    }
-
-    let next_pos: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?1",
-        params![playlist_id],
-        |row| row.get(0),
-    )?;
-
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let now = unix_timestamp_secs();
-    conn.execute(
-        "INSERT INTO playlist_tracks (playlist_id, position, track_id, added_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![playlist_id, next_pos, track_id, now],
-    )?;
-    conn.execute(
+    let next_pos: i64 = tx
+        .query_row(
+            "INSERT INTO playlist_tracks (playlist_id, position, track_id, added_at)
+             SELECT ?1, (
+                 SELECT COALESCE(MAX(position) + 1, 0)
+                 FROM playlist_tracks WHERE playlist_id = ?1
+             ), id, ?3
+             FROM tracks WHERE id = ?2 RETURNING position",
+            params![playlist_id, track_id, now],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| SpotibeeError::NotFound(format!("faixa id={track_id} não encontrada")))?;
+    tx.execute(
         "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
         params![now, playlist_id],
     )?;
+    tx.commit()?;
 
     Ok(usize::try_from(next_pos).unwrap_or(0))
 }
 
 pub fn get_playlist_tracks(conn: &Connection, playlist_id: i64) -> Result<Vec<TrackSummary>> {
+    get_playlist_page(conn, playlist_id, u32::MAX, 0)
+}
+
+pub fn get_playlist_page(
+    conn: &Connection,
+    playlist_id: i64,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<TrackSummary>> {
     let mut stmt = conn.prepare(
         "SELECT
             t.id, t.path, t.title, ar.name, al.title,
@@ -825,10 +837,10 @@ pub fn get_playlist_tracks(conn: &Connection, playlist_id: i64) -> Result<Vec<Tr
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id
          WHERE pt.playlist_id = ?1
-         ORDER BY pt.position ASC",
+         ORDER BY pt.position ASC LIMIT ?2 OFFSET ?3",
     )?;
     let rows = stmt
-        .query_map(params![playlist_id], map_track_summary)?
+        .query_map(params![playlist_id, limit, offset], map_track_summary)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -963,30 +975,6 @@ fn sync_track_fts(
     Ok(())
 }
 
-fn refresh_track_fts_from_db(conn: &Connection, track_id: i64) -> Result<()> {
-    let Some(detail) = get_track_detail(conn, track_id)? else {
-        return Ok(());
-    };
-    let path_str = path_to_str(&detail.path)?;
-    let artists_joined = detail
-        .artists
-        .iter()
-        .map(|a| a.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let genres_joined = detail.genres.join(" ");
-
-    sync_track_fts(
-        conn,
-        track_id,
-        &detail.title,
-        detail.album.as_deref().unwrap_or(""),
-        &artists_joined,
-        &genres_joined,
-        path_str,
-    )
-}
-
 fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary> {
     Ok(TrackSummary {
         id: row.get(0)?,
@@ -1004,18 +992,9 @@ fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary> {
 }
 
 fn build_fts_query(raw: &str) -> String {
-    raw.split_whitespace()
-        .filter_map(|token| {
-            let clean: String = token
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '\'')
-                .collect();
-            if clean.is_empty() {
-                None
-            } else {
-                Some(format!("\"{clean}\"*"))
-            }
-        })
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\"*"))
         .collect::<Vec<_>>()
         .join(" AND ")
 }
@@ -1065,6 +1044,7 @@ mod tests {
                 value: "atmospheric".to_string(),
             }],
             artwork: None,
+            artwork_embedded: false,
             audio: AudioProperties {
                 duration_ms: 413_000,
                 sample_rate: Some(44_100),
@@ -1080,6 +1060,66 @@ mod tests {
                 album_peak: Some(0.99),
             },
         }
+    }
+
+    #[test]
+    fn pontuacao_separa_termos_sem_unir_palavras() {
+        let db = Database::open_in_memory().unwrap();
+        let root = register_or_get_root(db.conn(), Path::new("/music")).unwrap();
+        let track = sample_track("/music/01.flac", "Álpha-Beta / D'água", "hash");
+        let id = upsert_scanned_track(db.conn(), root.id, 1, None, &track).unwrap();
+        for query in [
+            "alpha-beta",
+            "alpha beta",
+            "álpha/beta",
+            "D'água",
+            "alpha_beta",
+        ] {
+            assert_eq!(search_tracks(db.conn(), query, 10).unwrap()[0].id, id);
+        }
+    }
+
+    #[test]
+    fn falha_ao_atualizar_playlist_reverte_insercao() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn();
+        let root = register_or_get_root(conn, Path::new("/music")).unwrap();
+        let track = sample_track("/music/a.flac", "A", "hash");
+        let id = upsert_scanned_track(conn, root.id, 1, None, &track).unwrap();
+        let playlist = create_playlist(conn, "Teste", None).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER falha BEFORE UPDATE ON playlists
+            BEGIN SELECT RAISE(ABORT, 'falha simulada'); END;",
+        )
+        .unwrap();
+        assert!(add_track_to_playlist(conn, playlist, id).is_err());
+        assert!(get_playlist_tracks(conn, playlist).unwrap().is_empty());
+    }
+
+    #[test]
+    fn falha_ao_salvar_estado_reverte_troca_de_fila() {
+        use crate::db::queue_repo;
+        use crate::model::PlaybackState;
+
+        let mut db = Database::open_in_memory().unwrap();
+        let conn = db.conn_mut();
+        let root = register_or_get_root(conn, Path::new("/music")).unwrap();
+        let track = sample_track("/music/a.flac", "A", "hash");
+        let id = upsert_scanned_track(conn, root.id, 1, None, &track).unwrap();
+        let state = PlaybackState {
+            current_position: Some(0),
+            seek_ms: 123,
+            ..Default::default()
+        };
+        queue_repo::save_session(conn, &[id], &state).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER falha BEFORE UPDATE ON playback_state
+            BEGIN SELECT RAISE(ABORT, 'falha simulada'); END;",
+        )
+        .unwrap();
+        assert!(queue_repo::save_session(conn, &[id, id], &PlaybackState::default()).is_err());
+        assert_eq!(queue_repo::load_queue(conn).unwrap().len(), 1);
+        assert_eq!(queue_repo::load_playback_state(conn).unwrap(), state);
     }
 
     #[test]
@@ -1122,14 +1162,8 @@ mod tests {
         assert_eq!(track_count, 1);
 
         // Relocação preserva track_id e vínculo nas playlists.
-        relocate_track(
-            db.conn(),
-            track_id,
-            Path::new("/music/floyd/time.flac"),
-            1_700_000_001_000_000_000,
-            2,
-        )
-        .unwrap();
+        let moved = sample_track("/music/floyd/time.flac", "Time", "hash-time");
+        upsert_scanned_track(db.conn(), root.id, 2, Some(track_id), &moved).unwrap();
         let p1_tracks = get_playlist_tracks(db.conn(), p1).unwrap();
         assert_eq!(p1_tracks[0].path, PathBuf::from("/music/floyd/time.flac"));
     }

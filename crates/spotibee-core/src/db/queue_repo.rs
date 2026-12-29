@@ -9,6 +9,21 @@ use crate::model::{PlaybackState, QueueItem, RepeatMode, TrackSummary};
 /// Substitui toda a fila persistida pela sequência fornecida de `track_id`s.
 pub fn replace_queue(conn: &mut Connection, track_ids: &[i64]) -> Result<()> {
     let tx = conn.transaction()?;
+    write_queue(&tx, track_ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Confirma a fila e seu cursor juntos somente após abrir a primeira faixa.
+pub fn save_session(conn: &mut Connection, track_ids: &[i64], state: &PlaybackState) -> Result<()> {
+    let tx = conn.transaction()?;
+    write_queue(&tx, track_ids)?;
+    save_playback_state(&tx, state)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_queue(tx: &rusqlite::Transaction<'_>, track_ids: &[i64]) -> Result<()> {
     tx.execute("DELETE FROM playback_queue", [])?;
 
     let now = unix_timestamp_secs();
@@ -22,12 +37,15 @@ pub fn replace_queue(conn: &mut Connection, track_ids: &[i64]) -> Result<()> {
         }
     }
 
-    tx.commit()?;
     Ok(())
 }
 
 /// Carrega a fila persistida ordenada por `position`.
 pub fn load_queue(conn: &Connection) -> Result<Vec<QueueItem>> {
+    load_queue_page(conn, u32::MAX, 0)
+}
+
+pub fn load_queue_page(conn: &Connection, limit: u32, offset: u32) -> Result<Vec<QueueItem>> {
     let mut stmt = conn.prepare(
         "SELECT
             q.position,
@@ -37,11 +55,11 @@ pub fn load_queue(conn: &Connection) -> Result<Vec<QueueItem>> {
          JOIN tracks t ON t.id = q.track_id
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id
-         ORDER BY q.position ASC",
+         ORDER BY q.position ASC LIMIT ?1 OFFSET ?2",
     )?;
 
     let items = stmt
-        .query_map([], |row| {
+        .query_map(params![limit, offset], |row| {
             let pos = usize::try_from(row.get::<_, i64>(0)?.max(0)).unwrap_or(0);
             Ok(QueueItem {
                 position: pos,

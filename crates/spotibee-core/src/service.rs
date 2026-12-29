@@ -96,11 +96,19 @@ impl LibraryService {
 
     /// Retorna as faixas de uma playlist na ordem cadastrada.
     pub fn get_playlist_tracks(&self, playlist_name: &str) -> Result<Vec<TrackSummary>> {
-        let playlist_id = library_repo::find_playlist_id_by_name(self.db.conn(), playlist_name)?
-            .ok_or_else(|| {
-                SpotibeeError::NotFound(format!("playlist '{playlist_name}' não encontrada"))
-            })?;
-        library_repo::get_playlist_tracks(self.db.conn(), playlist_id)
+        self.get_playlist_page(playlist_name, u32::MAX, 0)
+    }
+
+    /// Consulta uma página sem materializar os demais itens da playlist.
+    pub fn get_playlist_page(
+        &self,
+        name: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<TrackSummary>> {
+        let id = library_repo::find_playlist_id_by_name(self.db.conn(), name)?
+            .ok_or_else(|| SpotibeeError::NotFound(format!("playlist '{name}' não encontrada")))?;
+        library_repo::get_playlist_page(self.db.conn(), id, limit, offset)
     }
 
     /// Substitui a fila persistida no SQLite.
@@ -108,9 +116,23 @@ impl LibraryService {
         queue_repo::replace_queue(self.db.conn_mut(), track_ids)
     }
 
+    /// Salva atomicamente a fila e o estado de uma reprodução iniciada.
+    pub fn save_playback_session(
+        &mut self,
+        track_ids: &[i64],
+        state: &PlaybackState,
+    ) -> Result<()> {
+        queue_repo::save_session(self.db.conn_mut(), track_ids, state)
+    }
+
     /// Carrega a fila persistida no SQLite.
     pub fn load_queue(&self) -> Result<Vec<QueueItem>> {
         queue_repo::load_queue(self.db.conn())
+    }
+
+    /// Retorna as posições originais, inclusive quando existem lacunas após um prune.
+    pub fn load_queue_page(&self, limit: u32, offset: u32) -> Result<Vec<QueueItem>> {
+        queue_repo::load_queue_page(self.db.conn(), limit, offset)
     }
 
     /// Persiste o estado atual do player (`playback_state`).

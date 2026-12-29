@@ -117,7 +117,11 @@ impl PcmConverter {
         }
 
         // Descarta frames já consumidos, preservando 1 frame anterior para continuidade cúbica.
-        let consumed_frames = (self.frac_pos.floor() as usize).saturating_sub(1);
+        // Em reduções grandes o próximo ponto pode cair em outro pacote.
+        // Subtraia somente os frames disponíveis para manter a fase entre blocos.
+        let consumed_frames = (self.frac_pos.floor() as usize)
+            .saturating_sub(1)
+            .min(available_frames);
         if consumed_frames > 0 {
             let drain_samples = consumed_frames * ch;
             self.channel_buf.drain(..drain_samples);
@@ -184,6 +188,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reducao_em_blocos_curtos_preserva_fase_e_amostras() {
+        let input: Vec<f32> = (0..260).map(|i| i as f32 / 260.0).collect();
+        let mut expected = Vec::new();
+        PcmConverter::new(192_000, 32_000, 2, 2).process(&input, &mut expected);
+        assert_eq!(expected.len(), 44);
+
+        for frames in 1..=16 {
+            let mut converter = PcmConverter::new(192_000, 32_000, 2, 2);
+            let mut actual = Vec::new();
+            for chunk in input.chunks(frames * 2) {
+                converter.process(chunk, &mut actual);
+            }
+            assert_eq!(actual, expected, "bloco de {frames} frames");
+        }
+    }
+
+    #[test]
     fn fast_path_copia_sem_alteracao() {
         let mut conv = PcmConverter::new(48_000, 48_000, 2, 2);
         let input = vec![0.1, -0.2, 0.3, -0.4];
@@ -219,7 +240,7 @@ mod tests {
                 .all(|s| s.is_finite() && (-1.0..=1.0).contains(s))
         );
         // Canal L e R devem ser idênticos na conversão mono -> estéreo.
-        for pair in output.chunks_exact(2) {
+        for pair in output.as_chunks::<2>().0 {
             assert!((pair[0] - pair[1]).abs() < 1e-6);
         }
     }

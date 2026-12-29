@@ -21,16 +21,12 @@ pub fn run(
     }
 
     let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
-    library.replace_queue(&ids)?;
 
     let controller = PlayerController::new(initial_volume)?;
     controller.set_repeat_mode(saved_state.repeat_mode)?;
     controller.load_queue(tracks, start_index, initial_seek_ms)?;
 
-    let final_state = player_ui::run_player_loop(library, &controller, saved_state.shuffle)?;
-    library.save_playback_state(&final_state)?;
-
-    Ok(())
+    player_ui::run_player_loop(library, &controller, &ids, saved_state.shuffle)
 }
 
 fn resolve_queue(
@@ -49,12 +45,17 @@ fn resolve_queue(
         if queue_items.is_empty() {
             bail!("fila vazia — informe um ID de faixa, uma busca ou --playlist <nome>");
         }
-        let tracks: Vec<TrackSummary> = queue_items.into_iter().map(|item| item.track).collect();
-        let idx = saved_state
-            .current_position
-            .unwrap_or(0)
-            .min(tracks.len().saturating_sub(1));
-        return Ok((tracks, idx, saved_state.seek_ms));
+        let position = saved_state.current_position.unwrap_or(0);
+        let idx = queue_items
+            .partition_point(|item| item.position < position)
+            .min(queue_items.len() - 1);
+        let seek = if queue_items[idx].position == position {
+            saved_state.seek_ms
+        } else {
+            0
+        };
+        let tracks = queue_items.into_iter().map(|item| item.track).collect();
+        return Ok((tracks, idx, seek));
     }
 
     if target.len() == 1
