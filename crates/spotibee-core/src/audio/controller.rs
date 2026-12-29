@@ -56,11 +56,13 @@ type ReaderJob = Box<dyn FnOnce() + Send>;
 enum Edit {
     Collection(crate::Collection, String, bool),
     Insert(i64, bool),
+    Shuffle(Option<i64>),
     Move(i64, i64, bool),
     Remove(i64),
 }
 
 enum QueueRequest {
+    Played(i64),
     Edit(Arc<()>, Edit),
     Resolve(Step, RepeatMode, Arc<()>),
     Restore(usize, TrackSummary),
@@ -106,6 +108,7 @@ struct SharedUiState {
     queue_len: usize,
     duration_ms: u64,
     output_sample_rate: u32,
+    shuffle: bool,
     repeat_mode: RepeatMode,
 }
 
@@ -119,6 +122,7 @@ impl Default for SharedUiState {
             queue_len: 0,
             duration_ms: 0,
             output_sample_rate: 44_100,
+            shuffle: false,
             repeat_mode: RepeatMode::Off,
         }
     }
@@ -231,7 +235,9 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
-                    QueueRequest::Page(..) | QueueRequest::Edit(..) => continue,
+                    QueueRequest::Played(_) | QueueRequest::Page(..) | QueueRequest::Edit(..) => {
+                        continue;
+                    }
                     QueueRequest::Restore(index, track) => {
                         queue.restore(index, track);
                         first = true;
@@ -319,6 +325,14 @@ impl PlayerController {
             });
             for request in input {
                 let reply = match request {
+                    QueueRequest::Played(id) => {
+                        if let Ok(q) = &mut source
+                            && let Err(e) = q.played(id)
+                        {
+                            warn!(error=%e,"falha ao registrar histórico");
+                        }
+                        continue;
+                    }
                     QueueRequest::Restore(index, _) => {
                         if let Ok(queue) = &mut source {
                             queue.index = index;
@@ -334,6 +348,7 @@ impl PlayerController {
                                 Edit::Collection(source, query, next) => q
                                     .insert_collection(&source, &query, next)
                                     .map(|q| (q, false)),
+                                Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
                                 Edit::Move(id, target, after) => {
                                     q.move_item(id, target, after).map(|q| (q, false))
                                 }
@@ -381,6 +396,16 @@ impl PlayerController {
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    pub fn set_shuffle(&self, enabled: bool) -> Result<()> {
+        let seed = enabled.then(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as i64
+        });
+        self.send(PlayerCommand::Edit(Edit::Shuffle(seed)))
     }
 
     pub fn move_occurrence(&self, id: i64, anchor: i64, after: bool) -> Result<()> {
@@ -469,6 +494,7 @@ impl PlayerController {
             position_ms,
             duration_ms: guard.duration_ms,
             volume: self.atomics.volume(),
+            shuffle: guard.shuffle,
             repeat_mode: guard.repeat_mode,
         }
     }
@@ -882,6 +908,9 @@ impl AudioWorker {
         self.status = PlaybackStatus::Playing;
         self.sync_ui_state();
 
+        if let (Some(nav), Some(id)) = (&self.navigation, self.queue.active_id) {
+            let _ = nav.requests.send(QueueRequest::Played(id));
+        }
         let queue_index = self.queue.current_index().unwrap_or(0);
         let queue_len = self.queue.len();
         info!(
@@ -1108,6 +1137,7 @@ impl AudioWorker {
             .as_ref()
             .map(|o| o.sample_rate)
             .unwrap_or(44_100);
+        guard.shuffle = self.queue.shuffled;
         guard.repeat_mode = self.queue.repeat_mode();
     }
 }

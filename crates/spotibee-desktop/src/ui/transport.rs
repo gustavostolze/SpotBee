@@ -204,6 +204,44 @@ impl App {
             }
         }
 
+        let shuffled = self.player.snapshot.shuffle;
+        let shuffle = rect(cx - 132., y + 13., 38., 38.);
+        let hint = if shuffled {
+            "Desativar aleatório"
+        } else {
+            "Embaralhar pendentes"
+        };
+        let r = hit(ui, shuffle, "shuffle").on_hover_text(hint);
+        let enabled = self.player.snapshot.queue_len > 0;
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, hint));
+        focus_outline(ui, &r, shuffle);
+        let color = if shuffled {
+            GOLD
+        } else if enabled {
+            MUTED
+        } else {
+            LINE
+        };
+        let p = shuffle.center();
+        for d in [-1., 1.] {
+            let at = |x: f32, y: f32| p + vec2(x, y * d);
+            ui.painter().add(Shape::line(
+                vec![at(-10., -6.), at(-6., -6.), at(5., 6.), at(10., 6.)],
+                Stroke::new(1.7, color),
+            ));
+            ui.painter().add(Shape::line(
+                vec![at(7., 3.), at(10., 6.), at(7., 9.)],
+                Stroke::new(1.7, color),
+            ));
+        }
+        if shuffled {
+            ui.painter().circle_filled(p + vec2(0., 14.), 2., GOLD);
+        }
+        if enabled && r.clicked() {
+            self.player
+                .command(self.player.controller.set_shuffle(!shuffled));
+        }
+
         let mode = self.player.snapshot.repeat_mode;
         let repeat = rect(cx + 94., y + 13., 38., 38.);
         let description = match mode {

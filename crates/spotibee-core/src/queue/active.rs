@@ -9,6 +9,8 @@ pub(crate) struct ActiveQueue {
     db: Database,
     pub index: usize,
     len: usize,
+    pub(super) seed: Option<i64>,
+    pub(super) history: i64,
 }
 
 impl ActiveQueue {
@@ -30,8 +32,10 @@ impl ActiveQueue {
             CREATE TEMP TABLE active (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 position INTEGER UNIQUE NOT NULL,
-                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL, source_id INTEGER
-            )",
+                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL, source_id INTEGER,
+                original INTEGER
+            );
+            CREATE TEMP TABLE trail(seq INTEGER PRIMARY KEY, occurrence INTEGER NOT NULL);",
         )?;
         let len = if let Some(query) = query {
             if matches!(source, crate::Collection::Tracks) {
@@ -46,13 +50,81 @@ impl ActiveQueue {
                 [expected],
             )?
         };
-        let current = Self { db, index, len };
+        Self::register_shuffle(conn)?;
+        let current = Self {
+            db,
+            index,
+            len,
+            seed: None,
+            history: 0,
+        };
         if index >= len || current.track_id()? != expected {
             return Err(SpotibeeError::Queue(
                 "A coleção mudou. Selecione a faixa novamente.".into(),
             ));
         }
         Ok(current)
+    }
+
+    fn register_shuffle(conn: &rusqlite::Connection) -> Result<()> {
+        use rusqlite::functions::FunctionFlags;
+        // Mistura SplitMix64 determinística por ocorrência. O SQLite ordena em disco.
+        conn.create_scalar_function(
+            "shuffle_key",
+            2,
+            FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_UTF8,
+            |ctx| {
+                let mut n = (ctx.get::<i64>(0)? as u64).wrapping_add(ctx.get::<i64>(1)? as u64);
+                n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
+                Ok((n ^ (n >> 31)) as i64)
+            },
+        )?;
+        Ok(())
+    }
+
+    fn permute(conn: &rusqlite::Connection, start: usize, seed: Option<i64>) -> Result<()> {
+        // Só as posições do contexto são permutadas. Inserções conservam seus lugares.
+        conn.execute(
+            "UPDATE active SET original=coalesce(original,position),position=-position-1
+            WHERE position>=?1 AND manual=0",
+            [start],
+        )?;
+        conn.execute("WITH slots AS MATERIALIZED (
+            SELECT -position-1 AS pos,row_number() OVER(ORDER BY position DESC) AS n FROM active WHERE position<0),
+            items AS MATERIALIZED (SELECT id,row_number() OVER(ORDER BY
+                CASE WHEN ?1 IS NULL THEN original ELSE shuffle_key(id,?1) END,id) AS n
+                FROM active WHERE position<0)
+            UPDATE active SET position=slots.pos FROM items JOIN slots USING(n) WHERE active.id=items.id",[seed])?;
+        Ok(())
+    }
+
+    pub fn shuffle(&mut self, seed: Option<i64>) -> Result<PlaybackQueue> {
+        if self.seed.is_some() != seed.is_some() {
+            let tx = self.db.conn().unchecked_transaction()?;
+            Self::permute(&tx, self.index + 1, seed)?;
+            tx.commit()?;
+            self.seed = seed;
+        }
+        self.current()
+    }
+
+    /// Chamado somente após a abertura bem-sucedida do decoder e da saída.
+    pub fn played(&mut self, id: i64) -> Result<()> {
+        let tx = self.db.conn().unchecked_transaction()?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trail WHERE seq=?1 AND occurrence=?2)",
+            params![self.history, id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
+        tx.execute("DELETE FROM trail WHERE seq>?1", [self.history])?;
+        tx.execute("INSERT INTO trail(occurrence) VALUES(?1)", [id])?;
+        let cursor = tx.last_insert_rowid();
+        tx.commit()?;
+        self.history = cursor;
+        Ok(())
     }
 
     fn track_id(&self) -> Result<i64> {
@@ -93,10 +165,11 @@ impl ActiveQueue {
 
     fn snapshot(&self, track: crate::TrackSummary) -> Result<PlaybackQueue> {
         let mut queue = PlaybackQueue::single(track, self.index, self.len);
-        queue.occurrence_id = self.db.conn().query_row(
-            "SELECT source_id FROM active WHERE position=?1",
+        queue.shuffled = self.seed.is_some();
+        (queue.occurrence_id, queue.active_id) = self.db.conn().query_row(
+            "SELECT source_id,id FROM active WHERE position=?1",
             [self.index],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok(queue)
     }
@@ -415,6 +488,36 @@ mod tests {
                 .map(|item| item.track.id)
                 .collect::<Vec<_>>(),
             [1, 2, 1, 2, 3, 4, 3, 4]
+        );
+    }
+
+    #[test]
+    fn embaralha_so_pendentes_com_semente_e_restaura_sem_duplicar() {
+        let make = || ActiveQueue::prepare(catalog(20), Some(""), 2, 3).unwrap();
+        let mut queue = make();
+        queue.played(3).unwrap();
+        queue.played(3).unwrap();
+        assert_eq!(queue.history, 1);
+        queue.insert(4, true).unwrap();
+        queue.insert(4, false).unwrap();
+        let original = queue.page(0).unwrap();
+        queue.shuffle(Some(12)).unwrap();
+        let shuffled = queue.page(0).unwrap();
+        assert_eq!(original[..4], shuffled[..4]);
+        assert_eq!(original.last(), shuffled.last());
+        assert_ne!(original, shuffled);
+        let mut other = make();
+        other.insert(4, true).unwrap();
+        other.insert(4, false).unwrap();
+        other.shuffle(Some(12)).unwrap();
+        assert_eq!(other.page(0).unwrap(), shuffled);
+        queue.shuffle(None).unwrap();
+        assert_eq!(original, queue.page(0).unwrap());
+        assert!(
+            ActiveQueue::prepare(catalog(1), Some(""), 0, 1)
+                .unwrap()
+                .shuffle(Some(9))
+                .is_ok()
         );
     }
 

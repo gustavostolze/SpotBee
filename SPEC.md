@@ -415,7 +415,7 @@ Separar preferências locais do desktop do catálogo compartilhado. Validar a la
 
 ### Fila e sessões · 2.3 e 2.7
 
-O core controla a sequência pelo `PlayerController`. A interface solicita comandos e páginas da fila ativa. A 2.1 captura consulta e índice e carrega até 128 resumos por página. O booleano de shuffle existente não embaralha a fila. A fila salva pela CLI não representa a fila ativa do desktop.
+O core controla a sequência pelo `PlayerController`. A interface solicita comandos e páginas da fila ativa. A 2.1 captura consulta e índice e carrega até 128 resumos por página. A 2.7.1 ordena as pendentes em SQLite com uma semente por ciclo, preserva as posições manuais e registra no histórico somente ocorrências iniciadas. A feature `functions` do rusqlite permite calcular a chave de cada ocorrência sem carregar os IDs na interface. A fila salva pela CLI não representa a fila ativa do desktop.
 
 - Separar a origem ordenada, suas ocorrências estáveis, o cursor, as inserções manuais e o histórico real. Revalidar caminhos por ID antes de abrir. Um novo scan ou uma edição da origem não deve trocar a próxima música por uma vizinha. Descartar respostas de sessões antigas.
 - Avaliar uma sequência de IDs e posições em SQLite, preparada fora da UI, com páginas limitadas de metadados. Medir início da primeira faixa, custo de preparação, escrita e memória antes de fechar a estrutura física. Para shuffle, avaliar semente por sessão e ordem de ocorrências em disco. Evitar repetir a mesma música na fronteira de ciclos quando houver alternativa.
