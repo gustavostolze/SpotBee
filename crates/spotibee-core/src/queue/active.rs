@@ -12,18 +12,25 @@ pub(crate) struct ActiveQueue {
 }
 
 impl ActiveQueue {
-    pub fn capture(db: Database, query: &str, index: usize, expected: i64) -> Result<Self> {
+    pub fn prepare(db: Database, query: Option<&str>, index: usize, expected: i64) -> Result<Self> {
         let conn = db.conn();
         conn.execute_batch(
             "PRAGMA temp_store=FILE;
             CREATE TEMP TABLE active (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 position INTEGER UNIQUE NOT NULL,
-                track_id INTEGER NOT NULL
+                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL
             )",
         )?;
-        let (_, _, insert, value) = library_repo::catalog_sql(query);
-        let len = conn.execute(insert, [value])?;
+        let len = if let Some(query) = query {
+            let (_, _, insert, value) = library_repo::catalog_sql(query);
+            conn.execute(insert, [value])?
+        } else {
+            conn.execute(
+                "INSERT INTO active(position,track_id) VALUES(0,?1)",
+                [expected],
+            )?
+        };
         let current = Self { db, index, len };
         if index >= len || current.track_id()? != expected {
             return Err(SpotibeeError::Queue(
@@ -45,13 +52,14 @@ impl ActiveQueue {
         let mut stmt=self.db.conn().prepare_cached(
             "SELECT q.track_id, coalesce(t.path,''), coalesce(t.title,'Indisponível'), ar.name, al.title,
                     t.track_number,coalesce(t.disc_number,1),t.year,coalesce(t.duration_ms,0),
-                    coalesce(t.codec,''),coalesce(t.is_missing,1),q.id,q.position
+                    coalesce(t.codec,''),coalesce(t.is_missing,1),q.id,q.position,q.manual
              FROM active q LEFT JOIN tracks t ON t.id=q.track_id
              LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id
              WHERE q.position>=?1 ORDER BY q.position LIMIT ?2")?;
         let rows = stmt.query_map(params![offset, 128], |r| {
             Ok(Occurrence {
+                manual: r.get::<_, i64>(13)? != 0,
                 id: r.get(11)?,
                 position: r.get(12)?,
                 track: library_repo::map_track_summary(r)?,
@@ -68,13 +76,53 @@ impl ActiveQueue {
         Ok(PlaybackQueue::single(track, self.index, self.len))
     }
 
-    pub fn next(&mut self, mode: RepeatMode, manual: bool) -> bool {
-        if let Some(index) = next_index(Some(self.index), self.len, mode, manual) {
-            self.index = index;
-            true
+    pub fn insert(&mut self, id: i64, next: bool) -> Result<PlaybackQueue> {
+        let tx = self.db.conn_mut().transaction()?;
+        let position = if next {
+            tx.query_row(
+                "SELECT coalesce(min(position),?2) FROM active WHERE position>?1 AND manual!=1",
+                params![self.index, self.len],
+                |r| r.get::<_, usize>(0),
+            )?
         } else {
-            false
+            self.len
+        };
+        // Desloca em duas etapas para respeitar UNIQUE inclusive nas posições adjacentes.
+        tx.execute(
+            "UPDATE active SET position=-position-1 WHERE position>=?1",
+            [position],
+        )?;
+        tx.execute("UPDATE active SET position=-position WHERE position<0", [])?;
+        let inserted = tx.execute(
+            "INSERT INTO active(track_id,position,manual)
+            SELECT id,?2,?3 FROM tracks WHERE id=?1",
+            params![id, position, if next { 1 } else { 2 }],
+        )?;
+        if inserted != 1 {
+            return Err(SpotibeeError::NotFound(format!("faixa {id}")));
         }
+        tx.commit()?;
+        self.len += 1;
+        self.current()
+    }
+
+    pub fn next(&mut self, mode: RepeatMode, manual: bool) -> Result<bool> {
+        let Some(index) = next_index(Some(self.index), self.len, mode, manual) else {
+            return Ok(false);
+        };
+        if mode == RepeatMode::All && index == 0 {
+            let tx = self.db.conn_mut().transaction()?;
+            let removed = tx.execute("DELETE FROM active WHERE manual!=0", [])?;
+            if removed > 0 {
+                tx.execute("UPDATE active SET position=-position-1", [])?;
+                tx.execute("WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(ORDER BY position DESC)-1 AS pos FROM active)
+                    UPDATE active SET position=ordered.pos FROM ordered WHERE active.id=ordered.id",[])?;
+            }
+            tx.commit()?;
+            self.len -= removed;
+        }
+        self.index = index;
+        Ok(self.len > 0)
     }
 
     pub fn previous(&mut self, mode: RepeatMode) {
@@ -104,7 +152,7 @@ mod tests {
     fn cem_mil_ocorrencias_mantem_ordem_apos_renomear_e_remover() {
         let db = catalog(100_000);
         let start = std::time::Instant::now();
-        let mut q = ActiveQueue::capture(db, "", 127, 128).unwrap();
+        let mut q = ActiveQueue::prepare(db, Some(""), 127, 128).unwrap();
         let prepared = start.elapsed();
         let page = q.page(99_872).unwrap();
         let bytes: i64 =
@@ -129,7 +177,7 @@ mod tests {
         )
         .unwrap();
         conn.execute("DELETE FROM tracks WHERE id=130", []).unwrap();
-        assert!(q.next(RepeatMode::Off, true));
+        assert!(q.next(RepeatMode::Off, true).unwrap());
         assert_eq!(
             q.current().unwrap().current().unwrap().path.to_str(),
             Some("novo.wav")
@@ -142,8 +190,32 @@ mod tests {
     }
 
     #[test]
+    fn insercoes_fifo_nao_repetem_no_proximo_ciclo() {
+        let mut q = ActiveQueue::prepare(catalog(3), Some(""), 1, 2).unwrap();
+        let ids = |q: &ActiveQueue| {
+            q.page(0)
+                .unwrap()
+                .iter()
+                .map(|item| item.track.id)
+                .collect::<Vec<_>>()
+        };
+        q.insert(3, true).unwrap();
+        q.insert(1, true).unwrap();
+        q.insert(2, false).unwrap();
+        assert!(q.insert(999, true).is_err());
+        assert_eq!(q.index, 1);
+        assert_eq!(ids(&q), [1, 2, 3, 1, 3, 2]);
+        assert_ne!(q.page(0).unwrap()[2].id, q.page(0).unwrap()[4].id);
+        for id in [3, 1, 3, 2, 1] {
+            assert!(q.next(RepeatMode::All, false).unwrap());
+            assert_eq!(q.track_id().unwrap(), id);
+        }
+        assert_eq!(ids(&q), [1, 2, 3]);
+    }
+
+    #[test]
     fn busca_captura_ordem_exibida_e_recusa_ancora_obsoleta() {
-        assert!(ActiveQueue::capture(catalog(5), "", 1, 4).is_err());
+        assert!(ActiveQueue::prepare(catalog(5), Some(""), 1, 4).is_err());
         let db = catalog(5);
         db.conn()
             .execute(
@@ -151,7 +223,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let q = ActiveQueue::capture(db, "pista", 2, 3).unwrap();
+        let q = ActiveQueue::prepare(db, Some("pista"), 2, 3).unwrap();
         assert_eq!(q.page(0).unwrap()[4].track.id, 5);
     }
 }

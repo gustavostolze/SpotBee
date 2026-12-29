@@ -113,6 +113,12 @@ impl App {
             .and_then(|d| d.artwork_cache_path.as_deref());
         cover(ui, &mut self.artwork, path, rect(24., y + 18., 60., 60.));
         if let Some(track) = current {
+            let title = ui.interact(
+                rect(99., y + 24., title_end - 99., 25.),
+                ui.make_persistent_id("playing_title"),
+                Sense::CLICK,
+            );
+            let menu = rows::menu(&title);
             cell(ui, 99., title_end, y + 37., &track.title, 16., WHITE);
             cell(
                 ui,
@@ -123,6 +129,23 @@ impl App {
                 14.,
                 MUTED,
             );
+            if let Some(choice) = menu {
+                let controller = &self.player.controller;
+                match choice {
+                    rows::Action::Play => {
+                        if stopped {
+                            self.player.command(controller.resume());
+                        } else {
+                            self.player
+                                .command(controller.seek_ms(0).and_then(|_| controller.resume()));
+                        }
+                    }
+                    rows::Action::Enqueue(next) => {
+                        self.player.command(controller.enqueue(track.id, next))
+                    }
+                    _ => {}
+                }
+            }
         } else {
             label(ui, 99., y + 48., "Spotibee", 16., SUB);
         }

@@ -80,7 +80,9 @@ pub fn run_player_loop(
                     fatal_error = Some(msg);
                     exit_requested = true;
                 }
-                PlayerEvent::StateChanged(_) | PlayerEvent::QueuePage { .. } => {}
+                PlayerEvent::QueueChanged
+                | PlayerEvent::StateChanged(_)
+                | PlayerEvent::QueuePage { .. } => {}
             }
         }
 

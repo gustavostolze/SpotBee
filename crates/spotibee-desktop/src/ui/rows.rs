@@ -8,6 +8,24 @@ pub(super) enum Action {
     Play,
     Toggle,
     Link,
+    Enqueue(bool),
+}
+
+pub(super) fn menu(response: &Response) -> Option<Action> {
+    let mut action = None;
+    response.container_context_menu(|ui| {
+        for (label, choice) in [
+            ("Reproduzir agora", Action::Play),
+            ("Tocar a seguir", Action::Enqueue(true)),
+            ("Adicionar ao fim da fila", Action::Enqueue(false)),
+        ] {
+            if ui.button(label).clicked() {
+                action = Some(choice);
+                ui.close();
+            }
+        }
+    });
+    action
 }
 
 fn link(ui: &Ui, id: Id, area: Rect, value: Option<&str>, color: Color32) -> bool {
@@ -152,6 +170,9 @@ pub(super) fn draw(
         FontId::proportional(14.),
         MUTED,
     );
+    if let Some(action) = menu(&row) {
+        return action;
+    }
     if play.clicked() {
         return if matches!(
             active,

@@ -449,6 +449,16 @@ impl App {
                         self.player
                             .play(&self.config, &self.catalog, index, item.track.clone())
                     }
+                    rows::Action::Enqueue(next) => {
+                        let result = if self.player.snapshot.queue_len == 0 {
+                            self.player
+                                .controller
+                                .stage_track(self.config.clone(), item.track.clone())
+                        } else {
+                            self.player.controller.enqueue(item.track.id, next)
+                        };
+                        self.player.command(result);
+                    }
                     rows::Action::Toggle => self.perform(transport::Action::Toggle),
                     rows::Action::None => continue,
                     rows::Action::Link => {}

@@ -72,6 +72,8 @@ impl App {
                     y + 10.,
                     if active {
                         "Atual"
+                    } else if item.manual {
+                        "Inserção manual"
                     } else {
                         item.track.artist.as_deref().unwrap_or("Contexto")
                     },

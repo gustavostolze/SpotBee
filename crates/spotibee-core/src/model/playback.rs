@@ -45,6 +45,7 @@ pub struct QueueItem {
 /// Ocorrência da sessão ativa. O ID independe da posição e do ID da música.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occurrence {
+    pub manual: bool,
     pub id: i64,
     pub position: usize,
     pub track: TrackSummary,
@@ -102,6 +103,7 @@ pub enum PlayerEvent {
         queue_index: usize,
         queue_len: usize,
     },
+    QueueChanged,
     QueuePage {
         offset: usize,
         items: Vec<Occurrence>,

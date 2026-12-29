@@ -70,6 +70,7 @@ impl Player {
                     catalog.show_detail(track.id, true);
                 }
                 Ok(Some(PlayerEvent::StateChanged(_) | PlayerEvent::PlaybackEnded)) => {}
+                Ok(Some(PlayerEvent::QueueChanged)) => self.queue = QueuePage::default(),
                 Ok(Some(PlayerEvent::QueuePage { offset, items })) => {
                     self.queue.offset = offset;
                     self.queue.items = items;

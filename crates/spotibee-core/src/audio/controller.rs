@@ -27,6 +27,8 @@ enum PlayerCommand {
         session: Arc<()>,
         result: Result<Option<PlaybackQueue>>,
     },
+    Edit(Edit),
+    Edited(Arc<()>, Result<PlaybackQueue>),
     Page(usize),
     PageReady(Arc<()>, usize, Result<Vec<Occurrence>>),
     Pause,
@@ -51,7 +53,13 @@ enum Step {
 
 type ReaderJob = Box<dyn FnOnce() + Send>;
 
+#[derive(Clone, Copy)]
+enum Edit {
+    Insert(i64, bool),
+}
+
 enum QueueRequest {
+    Edit(Arc<()>, Edit),
     Resolve(Step, RepeatMode, Arc<()>),
     Restore(usize, TrackSummary),
     Page(Arc<()>, usize),
@@ -61,6 +69,7 @@ struct Navigation {
     session: Arc<()>,
     requests: Sender<QueueRequest>,
     pending: usize,
+    staged: bool,
 }
 
 fn resolve_step(
@@ -217,7 +226,7 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
-                    QueueRequest::Page(..) => continue,
+                    QueueRequest::Page(..) | QueueRequest::Edit(..) => continue,
                     QueueRequest::Restore(index, track) => {
                         queue.restore(index, track);
                         first = true;
@@ -244,6 +253,7 @@ impl PlayerController {
                 session,
                 requests,
                 pending: 0,
+                staged: false,
             }),
             initial_seek_ms: 0,
         })
@@ -258,12 +268,28 @@ impl PlayerController {
         index: usize,
         total: usize,
     ) -> Result<()> {
+        self.start_catalog(config, Some(query), track, index, total)
+    }
+
+    pub fn stage_track(&self, config: AppConfig, track: TrackSummary) -> Result<()> {
+        self.start_catalog(config, None, track, 0, 1)
+    }
+
+    fn start_catalog(
+        &self,
+        config: AppConfig,
+        query: Option<String>,
+        track: TrackSummary,
+        index: usize,
+        total: usize,
+    ) -> Result<()> {
+        let staged = query.is_none();
         let (requests, input) = mpsc::channel();
         let output = self.cmd_tx.clone();
         let expected = track.id;
         self.read_queue(Box::new(move || {
             let mut source = Database::open(config.db_path())
-                .and_then(|db| ActiveQueue::capture(db, &query, index, expected));
+                .and_then(|db| ActiveQueue::prepare(db, query.as_deref(), index, expected));
             for request in input {
                 let reply = match request {
                     QueueRequest::Restore(index, _) => {
@@ -271,6 +297,15 @@ impl PlayerController {
                             queue.index = index;
                         }
                         continue;
+                    }
+                    QueueRequest::Edit(session, edit) => {
+                        let result = source
+                            .as_mut()
+                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                            .and_then(|q| match edit {
+                                Edit::Insert(id, next) => q.insert(id, next),
+                            });
+                        PlayerCommand::Edited(session, result)
                     }
                     QueueRequest::Page(session, offset) => {
                         let result = source
@@ -285,7 +320,7 @@ impl PlayerController {
                             .map_err(|e| SpotibeeError::Queue(e.to_string()))
                             .and_then(|queue| {
                                 match step {
-                                    Step::Next(manual) if !queue.next(mode, manual) => {
+                                    Step::Next(manual) if !queue.next(mode, manual)? => {
                                         return Ok(None);
                                     }
                                     Step::Previous => queue.previous(mode),
@@ -307,9 +342,14 @@ impl PlayerController {
                 session: Arc::new(()),
                 requests,
                 pending: 0,
+                staged,
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    pub fn enqueue(&self, id: i64, next: bool) -> Result<()> {
+        self.send(PlayerCommand::Edit(Edit::Insert(id, next)))
     }
 
     pub fn request_queue_page(&self, offset: usize) -> Result<()> {
@@ -501,7 +541,11 @@ impl AudioWorker {
                 self.queue = queue;
                 if self.navigation.is_some() {
                     self.stop_playback(false);
-                    self.navigate(Step::Current);
+                    if self.navigation.as_ref().is_some_and(|nav| nav.staged) {
+                        let _ = self.event_tx.send(PlayerEvent::QueueChanged);
+                    } else {
+                        self.navigate(Step::Current);
+                    }
                 } else {
                     self.open_current_track(initial_seek_ms);
                 }
@@ -525,6 +569,36 @@ impl AudioWorker {
                     }
                     Ok(None) => self.stop_playback(true),
                     Err(err) => self.change_track(Err(err)),
+                }
+            }
+            PlayerCommand::Edit(edit) => {
+                if let Some(nav) = &self.navigation {
+                    let _ = nav
+                        .requests
+                        .send(QueueRequest::Edit(nav.session.clone(), edit));
+                } else {
+                    let _ = self.event_tx.send(PlayerEvent::Error(
+                        "Inicie uma fila para adicionar faixas.".into(),
+                    ));
+                }
+            }
+            PlayerCommand::Edited(session, result) => {
+                if self
+                    .navigation
+                    .as_ref()
+                    .is_some_and(|nav| Arc::ptr_eq(&nav.session, &session))
+                {
+                    match result {
+                        Ok(mut queue) => {
+                            queue.set_repeat_mode(self.queue.repeat_mode());
+                            self.queue = queue;
+                            self.sync_ui_state();
+                            let _ = self.event_tx.send(PlayerEvent::QueueChanged);
+                        }
+                        Err(e) => {
+                            let _ = self.event_tx.send(PlayerEvent::Error(e.to_string()));
+                        }
+                    }
                 }
             }
             PlayerCommand::Page(offset) => {
