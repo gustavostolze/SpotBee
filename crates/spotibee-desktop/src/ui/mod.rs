@@ -74,7 +74,7 @@ fn clock(ms: u64) -> String {
 }
 
 fn cover(ui: &Ui, art: &mut Artwork, path: Option<&Path>, area: Rect) {
-    if let Some(texture) = path.and_then(|p| art.texture(ui.ctx(), p, area.width() > 72.)) {
+    if let Some(texture) = path.and_then(|p| art.texture(ui.ctx(), p, area.width())) {
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
         ui.painter()
             .add(epaint::RectShape::filled(area, 6., WHITE).with_texture(texture, uv));

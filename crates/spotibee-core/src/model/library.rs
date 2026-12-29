@@ -86,6 +86,9 @@ pub enum Collection {
     Playlist(i64),
     Favorites,
     Folder(i64, String, bool),
+    RecentlyPlayed,
+    TopTracks,
+    Rated,
     Ordered(Box<Collection>, TrackOrder),
 }
 
@@ -157,6 +160,9 @@ pub enum Directory {
     Playlists,
     Roots,
     Folders(i64, String),
+    RecentAlbums,
+    RecentPlaylists,
+    TopArtists,
     Discography(i64),
 }
 

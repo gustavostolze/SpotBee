@@ -31,6 +31,20 @@ pub(crate) fn directory(
         return Ok((count, entries));
     }
     let (sql, id) = match kind {
+        Directory::RecentPlaylists => ("SELECT p.id,p.name,printf('%d faixa(s)',count(pt.id)),coalesce(custom.cache_path,max(aw.cache_path)),count(*) OVER()
+            FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id LEFT JOIN tracks t ON t.id=pt.track_id
+            LEFT JOIN artwork custom ON custom.id=p.artwork_id LEFT JOIN albums al ON al.id=t.album_id
+            LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE ?1=0 AND instr(lower(p.name),lower(?2))>0 GROUP BY p.id ORDER BY p.updated_at DESC,p.id DESC LIMIT ?3 OFFSET ?4",0),
+        Directory::RecentAlbums => ("SELECT al.id,al.title,coalesce(ar.name,'Sem artista'),max(aw.cache_path),count(*) OVER()
+            FROM albums al JOIN tracks t ON t.album_id=al.id AND t.is_missing=0
+            LEFT JOIN artists ar ON ar.id=al.album_artist_id
+            LEFT JOIN artwork aw ON aw.id=coalesce(al.artwork_id,t.artwork_id)
+            WHERE ?1=0 AND instr(lower(al.title),lower(?2))>0 GROUP BY al.id ORDER BY max(t.added_at) DESC,al.id DESC LIMIT ?3 OFFSET ?4",0),
+        Directory::TopArtists => ("SELECT ar.id,ar.name,printf('%d reproduções',sum(t.play_count)),max(aw.cache_path),count(*) OVER()
+            FROM artists ar JOIN tracks t ON t.primary_artist_id=ar.id AND t.is_missing=0 AND t.play_count>0
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE ?1=0 AND instr(lower(ar.name),lower(?2))>0 GROUP BY ar.id ORDER BY sum(t.play_count) DESC,ar.id LIMIT ?3 OFFSET ?4",0),
         Directory::Playlists => ("SELECT p.id,p.name,printf('%d faixa(s)',count(pt.id)),NULL,count(*) OVER() FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE ?1=0 AND instr(lower(p.name),lower(?2))>0 GROUP BY p.id ORDER BY p.name COLLATE NOCASE,p.id LIMIT ?3 OFFSET ?4",0),
         Directory::Folders(..) | Directory::Roots => ("SELECT id,replace(path,char(92),'/'),'Pasta indexada',NULL,count(*) OVER()
             FROM library_roots WHERE ?1=0 AND instr(lower(path),lower(?2))>0 ORDER BY path LIMIT ?3 OFFSET ?4",0),
@@ -171,6 +185,18 @@ fn sql(source: &Collection, fts: bool) -> (&'static str, &'static str, i64) {
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
              WHERE t.is_missing=0 AND t.album_id=?1 AND instr(lower(t.title),lower(?2))>0",
             "t.disc_number,t.track_number IS NULL,t.track_number,t.title COLLATE NOCASE",*id),
+        Collection::RecentlyPlayed => collection_sql!(order,
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE t.is_missing=0 AND ?1=0 AND t.last_played_at IS NOT NULL AND instr(lower(t.title),lower(?2))>0","t.last_played_at DESC",0),
+        Collection::TopTracks => collection_sql!(order,
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE t.is_missing=0 AND ?1=0 AND t.play_count>0 AND instr(lower(t.title),lower(?2))>0","t.play_count DESC",0),
+        Collection::Rated => collection_sql!(order,
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE t.is_missing=0 AND ?1=0 AND t.rating IS NOT NULL AND instr(lower(t.title),lower(?2))>0","t.rating DESC",0),
         Collection::Tracks if fts => {
             macro_rules! ranked {
                 ($rank:literal) => {
@@ -221,6 +247,31 @@ pub(crate) fn page(
     limit: usize,
     offset: usize,
 ) -> Result<(usize, Vec<LibraryTrack>)> {
+    // A Home obtém somente os resumos visíveis. Contar no índice evita
+    // materializar todos os metadados na janela do SQLite antes do LIMIT.
+    if filter.is_empty() {
+        macro_rules! highlights {
+            ($predicate:literal,$key:literal) => {{
+                let total=conn.query_row(concat!("SELECT count(*) FROM tracks t WHERE t.is_missing=0 AND ",$predicate),[],|r|r.get(0))?;
+                let mut stmt=conn.prepare_cached(concat!(
+                    "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
+                    t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating
+                    FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+                    LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+                    WHERE t.is_missing=0 AND ",$predicate," ORDER BY ",$key," DESC,t.id LIMIT ?1 OFFSET ?2"))?;
+                let rows=stmt.query_map(params![limit,offset],map_library_track)?.collect::<rusqlite::Result<_>>()?;
+                return Ok((total,rows));
+            }};
+        }
+        match source {
+            Collection::RecentlyPlayed => {
+                highlights!("t.last_played_at IS NOT NULL", "t.last_played_at")
+            }
+            Collection::Rated => highlights!("t.rating IS NOT NULL", "t.rating"),
+            Collection::TopTracks => highlights!("t.play_count>0", "t.play_count"),
+            _ => {}
+        }
+    }
     let (fts, filter) = search(source, filter);
     let (select, _, id) = sql(source, fts);
     let (prefix, recursive) = match source.base() {
@@ -289,6 +340,79 @@ mod tests {
             let source = Collection::Folder(id, "/m/a%/".into(), recursive);
             assert_eq!(page(conn, &source, "", 10, 0).unwrap().0, expected);
         }
+    }
+
+    #[test]
+    fn destaques_usam_indice_e_limitam_pagina_grande() {
+        let db = sample();
+        let conn = db.conn();
+        let size = if cfg!(debug_assertions) {
+            1000
+        } else {
+            100_000
+        };
+        conn.execute("WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at,rating,play_count,last_played_at)
+            SELECT i,1,i,1,1,'x',1,'Faixa',5000,'wav',0,0,80,i,i FROM n",[size]).unwrap();
+        let plan:String=conn.query_row("EXPLAIN QUERY PLAN SELECT id FROM tracks WHERE is_missing=0 AND rating IS NOT NULL ORDER BY rating DESC,id LIMIT 8",[],|r|r.get(3)).unwrap();
+        assert!(plan.contains("idx_home_rating"));
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            for source in [
+                Collection::RecentlyPlayed,
+                Collection::TopTracks,
+                Collection::Rated,
+            ] {
+                let (count, rows) = page(conn, &source, "", 8, 0).unwrap();
+                assert_eq!((count, rows.len()), (size - 2, 8));
+            }
+            eprintln!("três consultas {size} {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn secoes_da_home_omitem_ausentes_e_valores_nulos() {
+        let db = sample();
+        let conn = db.conn();
+        for source in [
+            Collection::RecentlyPlayed,
+            Collection::TopTracks,
+            Collection::Rated,
+        ] {
+            assert_eq!(page(conn, &source, "", 8, 0).unwrap().0, 0);
+        }
+        conn.execute_batch(
+            "UPDATE tracks SET rating=0,play_count=2,last_played_at=20 WHERE id=1;
+            UPDATE tracks SET rating=80,play_count=1,last_played_at=50 WHERE id=2;",
+        )
+        .unwrap();
+        for (source, first) in [
+            (Collection::RecentlyPlayed, 2),
+            (Collection::TopTracks, 1),
+            (Collection::Rated, 2),
+        ] {
+            let (n, rows) = page(conn, &source, "", 1, 0).unwrap();
+            assert_eq!((n, rows.len(), rows[0].track.id), (2, 1, first));
+            assert_ne!(page(conn, &source, "", 1, 1).unwrap().1[0].track.id, first);
+        }
+        assert_eq!(
+            directory(conn, &Directory::TopArtists, "", 1, 0).unwrap().1[0].id,
+            1
+        );
+        conn.execute("UPDATE tracks SET is_missing=1 WHERE id=2", [])
+            .unwrap();
+        assert_eq!(
+            directory(conn, &Directory::RecentAlbums, "", 4, 0)
+                .unwrap()
+                .0,
+            1
+        );
+        assert_eq!(
+            directory(conn, &Directory::RecentPlaylists, "", 4, 0)
+                .unwrap()
+                .0,
+            0
+        );
     }
 
     #[test]

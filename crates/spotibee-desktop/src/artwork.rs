@@ -8,6 +8,8 @@ use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits};
 use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
 
 const THUMBNAIL: u32 = 72;
+const CARD: u32 = 192;
+const CARD_LIMIT: usize = 32;
 const COVER: u32 = 512;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -81,6 +83,8 @@ pub struct Artwork {
     results: Receiver<(Key, Option<ColorImage>)>,
     pending: HashSet<Key>,
     thumbnails: HashMap<PathBuf, Entry>,
+    card_calls: usize,
+    cards: HashMap<PathBuf, Entry>,
     covers: HashMap<PathBuf, Entry>,
 }
 
@@ -110,16 +114,21 @@ impl Artwork {
             results,
             pending: HashSet::new(),
             thumbnails: HashMap::new(),
+            card_calls: 0,
+            cards: HashMap::new(),
             covers: HashMap::new(),
         })
     }
 
     pub fn poll(&mut self, ctx: &Context) {
+        self.card_calls = 0;
         while let Ok((key, image)) = self.results.try_recv() {
             self.pending.remove(&key);
             let (path, size) = key;
             let (cache, capacity) = if size == COVER {
                 (&mut self.covers, 2)
+            } else if size == CARD {
+                (&mut self.cards, CARD_LIMIT)
             } else {
                 (&mut self.thumbnails, 96)
             };
@@ -144,14 +153,18 @@ impl Artwork {
 
     pub fn retry_failures(&mut self) {
         self.thumbnails.retain(|_, entry| entry.texture.is_some());
+        self.cards.retain(|_, entry| entry.texture.is_some());
         self.covers.retain(|_, entry| entry.texture.is_some());
     }
 
-    pub fn texture(&mut self, ctx: &Context, path: &Path, large: bool) -> Option<TextureId> {
-        let cache = if large {
-            &mut self.covers
+    pub fn texture(&mut self, ctx: &Context, path: &Path, width: f32) -> Option<TextureId> {
+        let (cache, size) = if width > 192. {
+            (&mut self.covers, COVER)
+        } else if width > 72. && self.card_calls < CARD_LIMIT {
+            self.card_calls += 1;
+            (&mut self.cards, CARD)
         } else {
-            &mut self.thumbnails
+            (&mut self.thumbnails, THUMBNAIL)
         };
         if let Some(entry) = cache.get_mut(path) {
             entry.last_used = ctx.cumulative_frame_nr();
@@ -165,7 +178,7 @@ impl Artwork {
                 return entry.texture.as_ref().map(TextureHandle::id);
             }
         }
-        let key = (path.to_owned(), if large { COVER } else { THUMBNAIL });
+        let key = (path.to_owned(), size);
         if !self.pending.contains(&key) && self.requests.try_send(key.clone()).is_ok() {
             self.pending.insert(key);
         }
@@ -177,6 +190,24 @@ impl Artwork {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_usam_cache_separado_e_limitado() {
+        let ctx = Context::default();
+        let mut art = Artwork::new(ctx.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        art.results = rx;
+        for i in 0..48 {
+            tx.send(((PathBuf::from(i.to_string()), CARD), None))
+                .unwrap();
+        }
+        art.poll(&ctx);
+        assert_eq!(art.cards.len(), CARD_LIMIT);
+        assert!(art.covers.is_empty() && art.thumbnails.is_empty());
+        assert_eq!(CARD_LIMIT * CARD as usize * CARD as usize * 4, 4718592);
+        art.retry_failures();
+        assert!(art.cards.is_empty());
+    }
 
     #[test]
     fn jpeg_reduzido_antes_do_recorte() {
