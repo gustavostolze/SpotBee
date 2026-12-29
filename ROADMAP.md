@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.6.2 concluída. A próxima entrega é a **2.6.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.6.3 concluída. A próxima entrega é a **2.6.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -315,7 +315,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 
 - [x] **2.6.1** Editar e remover notas de 0 a 5 em passos de meia estrela.
 - [x] **2.6.2** Ordenar por contexto, inverter direção e memorizar a visão por playlist.
-- [ ] **2.6.3** Arrastar ocorrências na ordem personalizada e persistir a nova posição.
+- [x] **2.6.3** Arrastar ocorrências na ordem personalizada e persistir a nova posição.
 - [ ] **2.6.4** Reordenar a fila ativa sem alterar a playlist de origem.
 
 **Aceite.** Distinguir zero de ausência de nota. A classificação temporária não regrava posições. Mover uma duplicata mantém sua data. Mover itens na fila não interrompe o áudio nem perde o progresso.
@@ -325,6 +325,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.6.1 concluída** — Coluna opcional, painel e menus usam a mesma escala. SQLite em memória cobriu os 11 valores, rejeição de entradas inválidas, legado 73, duplicatas e independência de Favoritas. Eventos do egui e Xvfb confirmaram edição durante reprodução, 3,5 nas duas visões, remoção para NULL e zero persistido. Formatação, Clippy e 80 testes passaram no Linux.
 
 **2.6.2 concluída** — A migração 0007 separa a preferência de cada playlist e de Favoritas das posições e datas. Testes cobriram empates, notas ausentes por último nos dois sentidos, segunda duplicata e busca FTS5 com 520 resultados em três páginas. Xvfb confirmou inversão por cabeçalho, reabertura, retorno à ordem personalizada e fila preservada. Release Linux, Rust 1.89 no core e CLI, Rust 1.95 no workspace e compilação cruzada Windows x64 GNU aprovados. Execução nativa no Windows e escuta humana seguem pendentes. Formatação, Clippy e 84 testes passaram no Linux.
+
+**2.6.3 concluída** — Arraste pela capa na ordem personalizada. Xvfb e eventos egui verificaram destino, rolagem de borda e Esc em 400 faixas. SQLite em memória preservou duplicata e data com lacunas, reverteu falha injetada e moveu entre extremos de 100 mil inclusões em 885 ms em debug. Formatação, Clippy e 86 testes passaram no Linux.
 
 #### 2.7 — Shuffle e continuidade da sessão
 
@@ -401,4 +403,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.6.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Arrastar ocorrências na ordem personalizada e persistir a nova posição.
+**Próximo passo previsto · 2.6.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Reordenar a fila ativa sem alterar a playlist de origem.

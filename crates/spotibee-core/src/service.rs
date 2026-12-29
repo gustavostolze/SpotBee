@@ -203,6 +203,48 @@ impl LibraryService {
         Ok(())
     }
 
+    /// Move pelo ID da inclusão, inclusive quando a visão está filtrada.
+    pub fn move_playlist_occurrence(
+        &self,
+        playlist: i64,
+        id: i64,
+        anchor: i64,
+        after: bool,
+    ) -> Result<()> {
+        use rusqlite::params;
+        let tx = self.db.conn().unchecked_transaction()?;
+        let position = |key: i64| {
+            tx.query_row(
+                "SELECT position FROM playlist_tracks WHERE playlist_id=?1 AND id=?2",
+                params![playlist, key],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        let from = position(id)?;
+        let target = position(anchor)?;
+        let to = target + i64::from(after) - i64::from(from < target);
+        if id == anchor || from == to {
+            return Ok(());
+        }
+        // Reservar o intervalo no espaço negativo evita colisões com UNIQUE.
+        tx.execute(
+            "UPDATE playlist_tracks SET position=-position-1
+            WHERE playlist_id=?1 AND position BETWEEN ?2 AND ?3",
+            params![playlist, from.min(to), from.max(to)],
+        )?;
+        tx.execute(
+            "UPDATE playlist_tracks SET position=CASE WHEN id=?2 THEN ?3 ELSE -position-1+?4 END
+            WHERE playlist_id=?1 AND position<0",
+            params![playlist, id, to, (from - to).signum()],
+        )?;
+        tx.execute(
+            "UPDATE playlists SET updated_at=?1 WHERE id=?2",
+            params![crate::db::unix_timestamp_secs(), playlist],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn remove_playlist_occurrence(&self, playlist: i64, id: i64) -> Result<()> {
         let tx = self.db.conn().unchecked_transaction()?;
         if tx.execute(
@@ -418,6 +460,30 @@ impl LibraryService {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arraste_preserva_datas_lacunas_e_faz_rollback() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        let id = lib.create_playlist("Grande", None).unwrap();
+        let conn = lib.db.conn();
+        conn.execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+            VALUES(1,1,'a',1,1,'x',1,'C',1,'wav',0,0);
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+            INSERT INTO playlist_tracks(id,playlist_id,track_id,position,added_at) SELECT i,1,1,i*2,i FROM n;
+            CREATE TRIGGER falha BEFORE UPDATE ON playlist_tracks WHEN new.position=4 BEGIN SELECT RAISE(ABORT,'teste'); END;").unwrap();
+        assert!(lib.move_playlist_occurrence(id, 1, 2, true).is_err());
+        assert_eq!(lib.playlist_occurrences(id, 1, 0).unwrap()[0].position, 2);
+        conn.execute_batch("DROP TRIGGER falha").unwrap();
+        let start = std::time::Instant::now();
+        lib.move_playlist_occurrence(id, 1, 100000, true).unwrap();
+        eprintln!("mover 100 mil {:?}", start.elapsed());
+        let last = lib.playlist_occurrences(id, 1, 99999).unwrap();
+        assert_eq!((last[0].id, last[0].added_at), (1, 1));
+        lib.move_playlist_occurrence(id, 1, 2, false).unwrap();
+        assert_eq!(lib.playlist_occurrences(id, 1, 0).unwrap()[0].id, 1);
+        assert!(lib.move_playlist_occurrence(id + 1, 1, 2, false).is_err());
+    }
 
     #[test]
     fn preferencias_por_playlist_e_favoritas_nao_reescrevem_ocorrencias() {

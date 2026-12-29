@@ -1,4 +1,5 @@
 mod browse;
+mod drag;
 mod icons;
 mod panels;
 pub(super) use panels::Panels;
@@ -553,6 +554,21 @@ impl App {
                     (selected, show_rating),
                     active,
                 );
+                if let spotibee_core::Collection::Playlist(list) = self.catalog.view.source
+                    && self.catalog.view.order.is_none()
+                    && let Some(id) = item.occurrence_id
+                    && let Some((from, after)) = drag::row(
+                        ui,
+                        Id::unique(("playlist", list)),
+                        id,
+                        area,
+                        rect(area.left() + 52., area.top(), 34., area.height()),
+                    )
+                {
+                    self.catalog
+                        .playlist(crate::playlists::Task::Move(list, from, id, after));
+                    break;
+                }
                 if matches!(
                     self.catalog.view.source,
                     spotibee_core::Collection::Album(_)

@@ -4,6 +4,7 @@ pub enum Task {
     Edit(i64, String, String, spotibee_core::CoverEdit),
     ChooseCover(i64),
     Folder(String, spotibee_core::Collection, String),
+    Move(i64, i64, i64, bool),
     Remove(i64, i64),
     List(String, usize, Option<i64>),
     Create(String, Option<i64>),
@@ -43,6 +44,9 @@ impl Task {
             }
             Self::Folder(name, folder, filter) => {
                 library.playlist_from_folder(&name, &folder, &filter)?;
+            }
+            Self::Move(list, id, target, after) => {
+                library.move_playlist_occurrence(list, id, target, after)?
             }
             Self::Remove(id, occurrence) => library.remove_playlist_occurrence(id, occurrence)?,
             Self::List(query, offset, track) => {
