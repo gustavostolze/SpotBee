@@ -196,6 +196,11 @@ fn resume(
     r.clicked()
 }
 
+fn card_width(width: f32) -> f32 {
+    let n = ((width + 8.) / 156.).floor().max(2.);
+    ((width + 8.) / n - 8.).clamp(124., 196.)
+}
+
 fn filter(kind: Option<&Directory>) -> usize {
     match kind {
         Some(Directory::RecentPlaylists) => 1,
@@ -291,6 +296,7 @@ impl App {
         }
         let selected = self.catalog.view.filter;
         let home = &self.catalog.home;
+        let mut open = None;
         let mut restart = false;
         let mut choice = None;
         let output = scroll.show(&mut list, |ui| {
@@ -304,7 +310,29 @@ impl App {
                 ui.colored_label(Color32::LIGHT_RED, msg);
             }
             if home.empty {
-                ui.heading("Sua biblioteca está vazia");
+                ui.add_space(14.);
+                ui.heading(
+                    RichText::new("Comece pela sua música")
+                        .size(24.)
+                        .color(WHITE),
+                );
+                ui.label("Escolha uma pasta de áudio. Os arquivos permanecem onde estão.");
+                ui.add_space(8.);
+                if ui
+                    .add_enabled(
+                        !self.import.busy(),
+                        Button::new(RichText::new("Importar pasta").color(BG).strong())
+                            .fill(GOLD)
+                            .min_size(vec2(144., 36.)),
+                    )
+                    .clicked()
+                {
+                    self.import.start(self.config.clone(), ui.ctx().clone());
+                }
+                if !self.import.status.is_empty() {
+                    ui.label(&self.import.status);
+                }
+                ui.add_space(22.);
             }
             let columns = ((width / 176.) as usize).clamp(1, 4);
             let tile = (width + 8.) / columns as f32;
@@ -363,7 +391,46 @@ impl App {
                     continue;
                 }
                 ui.add_space(14.);
-                ui.label(RichText::new(section.label).color(WHITE).size(20.).strong());
+                let (_, title) = ui.allocate_space(vec2(width, 28.));
+                let button = rect(title.right() - 91., title.top(), 91., 28.);
+                let show = ui
+                    .interact(
+                        button,
+                        ui.make_persistent_id(("all", section.label)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                focus_outline(ui, &show, button);
+                cell(
+                    ui,
+                    x,
+                    button.left() - 5.,
+                    title.center().y,
+                    section.label,
+                    if width < 470. { 15. } else { 20. },
+                    WHITE,
+                );
+                label(
+                    ui,
+                    button.left() + 7.,
+                    title.center().y,
+                    "Mostrar tudo",
+                    13.,
+                    if show.hovered() { GOLD } else { SUB },
+                );
+                if show.clicked() {
+                    open = Some(View {
+                        title: section.label.to_owned(),
+                        directory: section.directory.clone(),
+                        source: if section.directory.is_none() {
+                            section.cards[0].source.clone()
+                        } else {
+                            Collection::Tracks
+                        },
+                        ..Default::default()
+                    });
+                }
+                let size = card_width(width);
                 ui.add_space(7.);
                 ScrollArea::horizontal()
                     .id_salt(section.label)
@@ -371,7 +438,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for item in &section.cards {
-                                let (_, area) = ui.allocate_space(vec2(158., 200.));
+                                let (_, area) = ui.allocate_space(vec2(size, size + 42.));
                                 if let Some(action) =
                                     card(ui, &mut self.artwork, item, area, section.label)
                                 {
@@ -384,6 +451,11 @@ impl App {
             ui.add_space(15.);
         });
         self.catalog.view.scroll = output.state.clamped_offset().y;
+        if let Some(view) = open {
+            self.catalog.visit(view);
+            ui.ctx().request_repaint();
+            return;
+        }
         if restart {
             self.player.command(self.player.controller.resume());
         }
@@ -420,6 +492,15 @@ impl App {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn cards_respeitam_espaco_e_cache_em_diferentes_larguras() {
+        for width in [352., 648., 740., 1240., 1980.] {
+            let size = card_width(width);
+            assert!((124. ..=196.).contains(&size));
+            assert!(2. * size + 8. <= width);
+        }
+    }
+
     #[test]
     fn clique_no_card_separa_abrir_de_tocar() {
         let ctx = Context::default();

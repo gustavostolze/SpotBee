@@ -319,7 +319,7 @@ impl App {
                 );
                 if r.clicked() {
                     target = Some(match self.catalog.view.directory.as_ref() {
-                        Some(Directory::Playlists) => View {
+                        Some(Directory::Playlists | Directory::RecentPlaylists) => View {
                             title: entry.name.clone(),
                             source: Collection::Playlist(entry.id),
                             ..Default::default()
@@ -336,7 +336,10 @@ impl App {
                         ),
                         kind => View {
                             title: entry.name.clone(),
-                            source: if matches!(kind, Some(Directory::Artists)) {
+                            source: if matches!(
+                                kind,
+                                Some(Directory::Artists | Directory::TopArtists)
+                            ) {
                                 Collection::Artist(entry.id)
                             } else {
                                 Collection::Album(entry.id)

@@ -534,8 +534,10 @@ impl Catalog {
                         if matches!(
                             self.view.source,
                             Collection::Playlist(_) | Collection::Favorites
-                        ) || matches!(self.view.directory, Some(Directory::Playlists))
-                        {
+                        ) || matches!(
+                            self.view.directory,
+                            Some(Directory::Playlists | Directory::RecentPlaylists)
+                        ) {
                             self.refresh_in_place();
                         }
                         self.home_task(crate::home::Task::Load);

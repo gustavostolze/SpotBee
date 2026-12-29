@@ -19,6 +19,10 @@ pub struct Database {
 impl Database {
     /// Abre (ou cria) o banco SQLite em disco, aplica PRAGMAs e executa migrações pendentes.
     pub fn open(path: &Path) -> Result<Self> {
+        // Na primeira abertura, duas threads tentando ativar WAL ao mesmo
+        // tempo podem receber SQLITE_BUSY sem passar pelo busy_timeout.
+        static INITIALIZE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = INITIALIZE.lock().unwrap_or_else(|err| err.into_inner());
         let mut conn = Connection::open(path)?;
         configure_pragmas(&conn, false)?;
         migrations::run_migrations(&mut conn)?;

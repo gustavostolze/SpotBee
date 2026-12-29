@@ -344,7 +344,7 @@ impl App {
             && ui.input(|i| i.focused);
         let global = can_search && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::K));
         let local = can_search && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F));
-        if global {
+        if global || (local && self.catalog.view.home) {
             self.catalog.visit(crate::catalog::View {
                 global: true,
                 ..Default::default()
