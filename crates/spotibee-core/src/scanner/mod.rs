@@ -1,0 +1,451 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, UNIX_EPOCH};
+
+use tracing::{debug, info, warn};
+use walkdir::WalkDir;
+
+use crate::db::Database;
+use crate::db::library_repo::{
+    ScannedTrackInput, find_existing_track_meta, find_moved_track_candidates, next_scan_generation,
+    reconcile_missing, register_or_get_root, relocate_track, touch_track_generation,
+    update_root_last_scan, upsert_scanned_track,
+};
+use crate::error::{Result, SpotibeeError};
+use crate::metadata::hash::compute_partial_hash;
+use crate::metadata::{extract_track_metadata, is_supported_audio_file};
+use crate::model::{ScanProgress, ScanReport};
+
+const BATCH_SIZE: usize = 250;
+
+/// Opções para execução do scanner incremental.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanOptions {
+    /// Quando `true`, remove definitivamente do banco arquivos que sumiram do disco.
+    /// Quando `false`, apenas marca `is_missing = 1` preservando playlists e estatísticas.
+    pub prune: bool,
+}
+
+enum PendingAction {
+    Touch {
+        track_id: i64,
+        updated_mtime_ns: Option<i64>,
+    },
+    Relocate {
+        track_id: i64,
+        new_path: PathBuf,
+        new_mtime_ns: i64,
+    },
+    Upsert {
+        existing_id: Option<i64>,
+        input: Box<ScannedTrackInput>,
+    },
+}
+
+/// Scanner incremental lazy que mantém o SQLite e o índice FTS5 sincronizados com o disco.
+pub struct LibraryScanner<'a> {
+    db: &'a mut Database,
+    artwork_cache_dir: &'a Path,
+}
+
+impl<'a> LibraryScanner<'a> {
+    pub fn new(db: &'a mut Database, artwork_cache_dir: &'a Path) -> Self {
+        Self {
+            db,
+            artwork_cache_dir,
+        }
+    }
+
+    /// Executa a varredura incremental de `root_path` com commits em lote e callback opcional de progresso.
+    pub fn scan<F>(
+        &mut self,
+        root_path: &Path,
+        options: ScanOptions,
+        mut on_progress: F,
+    ) -> Result<ScanReport>
+    where
+        F: FnMut(ScanProgress),
+    {
+        if !root_path.is_dir() {
+            return Err(SpotibeeError::InvalidInput(format!(
+                "diretório de biblioteca não existe ou não é pasta: '{}'",
+                root_path.display()
+            )));
+        }
+
+        let canonical_root = fs::canonicalize(root_path)?;
+        let started = Instant::now();
+
+        let root = register_or_get_root(self.db.conn(), &canonical_root)?;
+        let generation = next_scan_generation(self.db.conn(), root.id)?;
+
+        info!(
+            root_id = root.id,
+            path = %canonical_root.display(),
+            generation,
+            prune = options.prune,
+            "iniciando varredura incremental"
+        );
+
+        let mut report = ScanReport {
+            root_id: root.id,
+            ..ScanReport::default()
+        };
+        let mut batch: Vec<PendingAction> = Vec::with_capacity(BATCH_SIZE);
+        let mut claimed_moved_ids: HashSet<i64> = HashSet::new();
+
+        for entry in WalkDir::new(&canonical_root).follow_links(false) {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    warn!(error = %err, "falha ao acessar entrada durante varredura");
+                    report.failed += 1;
+                    continue;
+                }
+            };
+
+            if !entry.file_type().is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+            if !is_supported_audio_file(path) {
+                continue;
+            }
+
+            report.scanned_files += 1;
+            on_progress(ScanProgress {
+                scanned_files: report.scanned_files,
+                current_path: path.to_path_buf(),
+            });
+
+            match self.classify_file(root.id, generation, path, &mut claimed_moved_ids) {
+                Ok((action, outcome)) => {
+                    match outcome {
+                        FileOutcome::Added => report.added += 1,
+                        FileOutcome::Updated => report.updated += 1,
+                        FileOutcome::Moved => report.moved += 1,
+                        FileOutcome::Unchanged => report.unchanged += 1,
+                    }
+                    batch.push(action);
+                }
+                Err(err) => {
+                    warn!(path = %path.display(), error = %err, "arquivo ignorado por erro de leitura");
+                    report.failed += 1;
+                }
+            }
+
+            if batch.len() >= BATCH_SIZE {
+                self.flush_batch(root.id, generation, &mut batch)?;
+            }
+        }
+
+        if !batch.is_empty() {
+            self.flush_batch(root.id, generation, &mut batch)?;
+        }
+
+        let (missing, pruned) = {
+            let tx = self.db.conn_mut().transaction()?;
+            let counts = reconcile_missing(&tx, root.id, generation, options.prune)?;
+            update_root_last_scan(&tx, root.id)?;
+            tx.commit()?;
+            counts
+        };
+
+        report.missing = missing;
+        report.pruned = pruned;
+        report.elapsed = started.elapsed();
+
+        info!(
+            root_id = root.id,
+            scanned = report.scanned_files,
+            added = report.added,
+            updated = report.updated,
+            moved = report.moved,
+            unchanged = report.unchanged,
+            missing = report.missing,
+            pruned = report.pruned,
+            failed = report.failed,
+            elapsed_ms = report.elapsed.as_millis(),
+            "varredura incremental concluída"
+        );
+
+        Ok(report)
+    }
+
+    fn classify_file(
+        &self,
+        root_id: i64,
+        generation: i64,
+        path: &Path,
+        claimed_moved_ids: &mut HashSet<i64>,
+    ) -> Result<(PendingAction, FileOutcome)> {
+        let meta = fs::metadata(path)?;
+        let file_size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+        let mtime_ns = modified_time_ns(&meta);
+
+        if let Some(existing) = find_existing_track_meta(self.db.conn(), path)? {
+            // Fast-path: mesmo tamanho e mtime -> não abre o arquivo nem lê tags.
+            if existing.file_size == file_size && existing.mtime_ns == mtime_ns {
+                return Ok((
+                    PendingAction::Touch {
+                        track_id: existing.id,
+                        updated_mtime_ns: None,
+                    },
+                    FileOutcome::Unchanged,
+                ));
+            }
+
+            // mtime ou tamanho mudou: valida via hash parcial BLAKE3.
+            let (hashed_size, content_hash) = compute_partial_hash(path)?;
+            if hashed_size == existing.file_size && content_hash == existing.content_hash {
+                debug!(path = %path.display(), "apenas mtime alterado; conteúdo idêntico");
+                return Ok((
+                    PendingAction::Touch {
+                        track_id: existing.id,
+                        updated_mtime_ns: Some(mtime_ns),
+                    },
+                    FileOutcome::Unchanged,
+                ));
+            }
+
+            let scanned = extract_track_metadata(
+                path,
+                hashed_size,
+                mtime_ns,
+                content_hash,
+                self.artwork_cache_dir,
+            )?;
+            return Ok((
+                PendingAction::Upsert {
+                    existing_id: Some(existing.id),
+                    input: Box::new(scanned),
+                },
+                FileOutcome::Updated,
+            ));
+        }
+
+        // Caminho novo: checa se o arquivo foi movido/renomeado dentro da mesma raiz.
+        // Só realoca se o caminho anterior realmente não existir mais em disco e o ID ainda não tiver sido reivindicado.
+        let (hashed_size, content_hash) = compute_partial_hash(path)?;
+        let candidates = find_moved_track_candidates(
+            self.db.conn(),
+            root_id,
+            &content_hash,
+            hashed_size,
+            generation,
+        )?;
+        if let Some((moved_id, _old_path)) = candidates
+            .into_iter()
+            .find(|(id, old_path)| !claimed_moved_ids.contains(id) && !old_path.exists())
+        {
+            claimed_moved_ids.insert(moved_id);
+            debug!(track_id = moved_id, new_path = %path.display(), "arquivo movido/renomeado detectado");
+            return Ok((
+                PendingAction::Relocate {
+                    track_id: moved_id,
+                    new_path: path.to_path_buf(),
+                    new_mtime_ns: mtime_ns,
+                },
+                FileOutcome::Moved,
+            ));
+        }
+
+        let scanned = extract_track_metadata(
+            path,
+            hashed_size,
+            mtime_ns,
+            content_hash,
+            self.artwork_cache_dir,
+        )?;
+        Ok((
+            PendingAction::Upsert {
+                existing_id: None,
+                input: Box::new(scanned),
+            },
+            FileOutcome::Added,
+        ))
+    }
+
+    fn flush_batch(
+        &mut self,
+        root_id: i64,
+        generation: i64,
+        batch: &mut Vec<PendingAction>,
+    ) -> Result<()> {
+        let tx = self.db.conn_mut().transaction()?;
+        for action in batch.drain(..) {
+            match action {
+                PendingAction::Touch {
+                    track_id,
+                    updated_mtime_ns,
+                } => {
+                    touch_track_generation(&tx, track_id, generation, updated_mtime_ns)?;
+                }
+                PendingAction::Relocate {
+                    track_id,
+                    new_path,
+                    new_mtime_ns,
+                } => {
+                    relocate_track(&tx, track_id, &new_path, new_mtime_ns, generation)?;
+                }
+                PendingAction::Upsert { existing_id, input } => {
+                    upsert_scanned_track(&tx, root_id, generation, existing_id, &input)?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+enum FileOutcome {
+    Added,
+    Updated,
+    Moved,
+    Unchanged,
+}
+
+fn modified_time_ns(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Remove registros de metadados auxiliares ou retorna contagem simples de faixas (helper de diagnóstico).
+pub fn count_active_tracks(db: &Database) -> Result<u64> {
+    let count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM tracks WHERE is_missing = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::f32::consts::PI;
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::db::library_repo;
+    use crate::model::ListTracksFilter;
+
+    /// Gera um arquivo WAV PCM 16-bit válido e determinístico (sem depender de arquivos externos).
+    fn write_test_wav(path: &Path, freq_hz: f32, duration_secs: f32) {
+        let sample_rate: u32 = 44_100;
+        let channels: u16 = 2;
+        let bits_per_sample: u16 = 16;
+        let num_frames = (sample_rate as f32 * duration_secs) as u32;
+        let data_size = num_frames * u32::from(channels) * u32::from(bits_per_sample / 8);
+
+        let mut bytes = Vec::with_capacity((44 + data_size) as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
+        bytes.extend_from_slice(&byte_rate.to_le_bytes());
+        let block_align = channels * (bits_per_sample / 8);
+        bytes.extend_from_slice(&block_align.to_le_bytes());
+        bytes.extend_from_slice(&bits_per_sample.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+
+        for i in 0..num_frames {
+            let t = i as f32 / sample_rate as f32;
+            let sample = (2.0 * PI * freq_hz * t).sin();
+            let pcm = (sample * i16::MAX as f32 * 0.25) as i16;
+            bytes.extend_from_slice(&pcm.to_le_bytes());
+            bytes.extend_from_slice(&pcm.to_le_bytes());
+        }
+
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn scanner_incremental_cobre_add_noop_move_update_e_remove() {
+        let workspace = tempdir().unwrap();
+        let music_dir = workspace.path().join("music");
+        let cache_dir = workspace.path().join("cache");
+        fs::create_dir_all(&music_dir).unwrap();
+
+        let track_a = music_dir.join("alpha.wav");
+        let track_b = music_dir.join("beta.wav");
+        write_test_wav(&track_a, 440.0, 0.2);
+        write_test_wav(&track_b, 554.37, 0.2);
+
+        let mut db = Database::open_in_memory().unwrap();
+
+        // 1. Scan inicial: adiciona 2 faixas.
+        let r1 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions::default(), |_| {})
+            .unwrap();
+        assert_eq!(r1.added, 2);
+        assert_eq!(r1.unchanged, 0);
+        assert_eq!(count_active_tracks(&db).unwrap(), 2);
+
+        // 2. Re-scan sem alterações: 100% fast-path unchanged.
+        let r2 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions::default(), |_| {})
+            .unwrap();
+        assert_eq!(r2.added, 0);
+        assert_eq!(r2.unchanged, 2);
+
+        // 3. Mover arquivo preserva o mesmo track_id.
+        let tracks_before =
+            library_repo::list_tracks(db.conn(), &ListTracksFilter::with_limit(10, 0)).unwrap();
+        let alpha_id = tracks_before
+            .iter()
+            .find(|t| t.title == "alpha")
+            .unwrap()
+            .id;
+
+        let sub_dir = music_dir.join("moved");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let moved_alpha = sub_dir.join("alpha_renamed.wav");
+        fs::rename(&track_a, &moved_alpha).unwrap();
+
+        let r3 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions::default(), |_| {})
+            .unwrap();
+        assert_eq!(r3.moved, 1);
+        assert_eq!(r3.unchanged, 1);
+        assert_eq!(r3.missing, 0);
+
+        let alpha_after = library_repo::get_track_summary(db.conn(), alpha_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(alpha_after.path, fs::canonicalize(&moved_alpha).unwrap());
+
+        // 4. Alteração de conteúdo detecta update.
+        write_test_wav(&track_b, 880.0, 0.25);
+        let r4 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions::default(), |_| {})
+            .unwrap();
+        assert_eq!(r4.updated, 1);
+        assert_eq!(r4.unchanged, 1);
+
+        // 5. Remoção marca is_missing = 1 sem prune, e remove com prune = true.
+        fs::remove_file(&track_b).unwrap();
+        let r5 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions { prune: false }, |_| {})
+            .unwrap();
+        assert_eq!(r5.missing, 1);
+        assert_eq!(count_active_tracks(&db).unwrap(), 1);
+
+        let r6 = LibraryScanner::new(&mut db, &cache_dir)
+            .scan(&music_dir, ScanOptions { prune: true }, |_| {})
+            .unwrap();
+        assert_eq!(r6.pruned, 1);
+    }
+}

@@ -1,0 +1,22 @@
+//! Spotibee Core — núcleo multiplataforma de biblioteca e áudio, 100% agnóstico de UI.
+
+pub mod audio;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod metadata;
+pub mod model;
+pub mod queue;
+pub mod scanner;
+pub mod service;
+
+pub use audio::PlayerController;
+pub use config::AppConfig;
+pub use error::{Result, SpotibeeError};
+pub use model::{
+    ArtistRole, Artwork, AudioProperties, ExtraTag, LibraryRoot, ListTracksFilter,
+    PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, PlaylistSummary, QueueItem,
+    RepeatMode, ReplayGain, ScanProgress, ScanReport, TrackArtist, TrackDetail, TrackSummary,
+};
+pub use scanner::ScanOptions;
+pub use service::LibraryService;
