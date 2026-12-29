@@ -145,6 +145,53 @@ impl LibraryService {
         library_repo::create_playlist(self.db.conn(), name, description)
     }
 
+    pub fn remove_playlist_occurrence(&self, playlist: i64, id: i64) -> Result<()> {
+        let tx = self.db.conn().unchecked_transaction()?;
+        if tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id=?1 AND id=?2",
+            rusqlite::params![playlist, id],
+        )? != 1
+        {
+            return Err(SpotibeeError::NotFound("ocorrência da playlist".into()));
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at=?1 WHERE id=?2",
+            rusqlite::params![crate::db::unix_timestamp_secs(), playlist],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn playlist_from_folder(
+        &self,
+        name: &str,
+        folder: &Collection,
+        filter: &str,
+    ) -> Result<i64> {
+        let Collection::Folder(root, path, recursive) = folder else {
+            return Err(SpotibeeError::InvalidInput("Pasta inválida".into()));
+        };
+        let tx = self.db.conn().unchecked_transaction()?;
+        let id = library_repo::create_playlist(&tx, name, None)?;
+        tx.execute(
+            "INSERT INTO playlist_tracks(playlist_id,position,track_id,added_at)
+            SELECT ?1,row_number() OVER(ORDER BY title COLLATE NOCASE,id)-1,id,?2 FROM tracks
+            WHERE is_missing=0 AND root_id=?3 AND instr(replace(path,char(92),'/'),?4)=1
+            AND (?5 OR instr(substr(replace(path,char(92),'/'),length(?4)+1),'/')=0)
+            AND instr(lower(title),lower(?6))>0",
+            rusqlite::params![
+                id,
+                crate::db::unix_timestamp_secs(),
+                root,
+                path,
+                recursive,
+                filter
+            ],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn create_with_track(&self, name: &str, track: i64) -> Result<i64> {
         library_repo::create_with_track(self.db.conn(), name, track)
     }
@@ -256,6 +303,29 @@ impl LibraryService {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cria_da_pasta_e_remove_so_uma_inclusao() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+            VALUES(7,1,'/m/sub/a',1,1,'x',1,'A',1,'wav',0,0)").unwrap();
+        let id = lib
+            .playlist_from_folder("Viagem", &Collection::Folder(1, "/m/".into(), true), "")
+            .unwrap();
+        lib.append_checked(id, 7, true).unwrap();
+        let (n, rows) = lib
+            .collection_page(&Collection::Playlist(id), "", 10, 0)
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(rows[0].added_local.is_some());
+        let occurrence = rows[0].occurrence_id.unwrap();
+        assert!(lib.remove_playlist_occurrence(id + 1, occurrence).is_err());
+        lib.remove_playlist_occurrence(id, occurrence).unwrap();
+        let remaining = lib.playlist_occurrences(id, 10, 0).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(Some(remaining[0].id), rows[1].occurrence_id);
+    }
 
     #[test]
     fn criacao_atomica_duplicatas_e_favoritas() {

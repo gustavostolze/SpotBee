@@ -79,19 +79,22 @@ pub(crate) fn directory(
 // A lista e a captura da fila compartilham os mesmos predicados e desempates.
 macro_rules! collection_sql {
     ($from:literal,$order:literal,$id:expr) => {
+        collection_sql!($from,$order,$id,"NULL","NULL")
+    };
+    ($from:literal,$order:literal,$id:expr,$occurrence:literal,$date:literal) => {
         (
             concat!(
                 "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,count(*) OVER() ",
+           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,count(*) OVER(),",$occurrence,",",$date," ",
                 $from,
                 " ORDER BY ",
                 $order,
                 " LIMIT ?5 OFFSET ?6"
             ),
             concat!(
-                "INSERT INTO active(position,track_id) SELECT row_number() OVER(ORDER BY ",
+                "INSERT INTO active(position,track_id,source_id) SELECT row_number() OVER(ORDER BY ",
                 $order,
-                ")-1,t.id ",
+                ")-1,t.id,",$occurrence," ",
                 $from
             ),
             $id,
@@ -101,6 +104,16 @@ macro_rules! collection_sql {
 
 fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
     match source {
+        Collection::Playlist(id)=>collection_sql!(
+            "FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE pt.playlist_id=?1 AND instr(lower(t.title),lower(?2))>0",
+            "pt.position",*id,"pt.id","strftime('%d/%m/%Y %H:%M',pt.added_at,'unixepoch','localtime')"),
+        Collection::Favorites=>collection_sql!(
+            "FROM favorites f JOIN tracks t ON t.id=f.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE ?1=0 AND instr(lower(t.title),lower(?2))>0",
+            "f.added_at DESC,t.id",0,"NULL","strftime('%d/%m/%Y %H:%M',f.added_at,'unixepoch','localtime')"),
         Collection::Folder(id,_,_) => collection_sql!(
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -149,7 +162,10 @@ pub(crate) fn page(
     let rows = stmt
         .query_map(params![id, filter, prefix, recursive, limit, offset], |r| {
             count = r.get(14)?;
-            map_library_track(r)
+            let mut item = map_library_track(r)?;
+            item.occurrence_id = r.get(15)?;
+            item.added_local = r.get(16)?;
+            Ok(item)
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok((count, rows))

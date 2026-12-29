@@ -83,6 +83,8 @@ pub enum Collection {
     Tracks,
     Artist(i64),
     Album(i64),
+    Playlist(i64),
+    Favorites,
     Folder(i64, String, bool),
 }
 

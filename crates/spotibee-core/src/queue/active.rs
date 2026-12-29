@@ -30,7 +30,7 @@ impl ActiveQueue {
             CREATE TEMP TABLE active (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 position INTEGER UNIQUE NOT NULL,
-                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL
+                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL, source_id INTEGER
             )",
         )?;
         let len = if let Some(query) = query {
@@ -88,7 +88,17 @@ impl ActiveQueue {
         let track = library_repo::get_track_summary(self.db.conn(), id)?
             .filter(|t| !t.is_missing)
             .ok_or_else(|| SpotibeeError::NotFound(format!("faixa {id} indisponível")))?;
-        Ok(PlaybackQueue::single(track, self.index, self.len))
+        self.snapshot(track)
+    }
+
+    fn snapshot(&self, track: crate::TrackSummary) -> Result<PlaybackQueue> {
+        let mut queue = PlaybackQueue::single(track, self.index, self.len);
+        queue.occurrence_id = self.db.conn().query_row(
+            "SELECT source_id FROM active WHERE position=?1",
+            [self.index],
+            |r| r.get(0),
+        )?;
+        Ok(queue)
     }
 
     pub fn candidate(&self) -> Result<PlaybackQueue> {
@@ -153,10 +163,7 @@ impl ActiveQueue {
             .into_iter()
             .next()
             .ok_or_else(|| SpotibeeError::Queue("posição removida".into()))?;
-        Ok((
-            PlaybackQueue::single(next.track, self.index, self.len),
-            removed,
-        ))
+        Ok((self.snapshot(next.track)?, removed))
     }
 
     pub fn insert_collection(

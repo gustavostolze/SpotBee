@@ -91,6 +91,8 @@ pub struct TrackSummary {
 /// Linha do catálogo. Só a referência à capa é carregada durante a paginação.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryTrack {
+    pub occurrence_id: Option<i64>,
+    pub added_local: Option<String>,
     pub artist_id: Option<i64>,
     pub album_id: Option<i64>,
     pub track: TrackSummary,

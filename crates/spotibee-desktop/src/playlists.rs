@@ -1,6 +1,8 @@
 use spotibee_core::{Directory, Entry, LibraryService, Result};
 
 pub enum Task {
+    Folder(String, spotibee_core::Collection, String),
+    Remove(i64, i64),
     List(String, usize, Option<i64>),
     Create(String, Option<i64>),
     Append(i64, i64, bool),
@@ -23,6 +25,10 @@ pub enum Update {
 impl Task {
     pub fn run(self, library: &LibraryService) -> Result<Update> {
         match self {
+            Self::Folder(name, folder, filter) => {
+                library.playlist_from_folder(&name, &folder, &filter)?;
+            }
+            Self::Remove(id, occurrence) => library.remove_playlist_occurrence(id, occurrence)?,
             Self::List(query, offset, track) => {
                 let (total, entries) =
                     library.directory_page(&Directory::Playlists, &query, 32, offset)?;
@@ -58,6 +64,7 @@ impl Task {
 
 #[derive(Default)]
 pub struct Lists {
+    pub folder: bool,
     pub total: usize,
     pub offset: usize,
     pub entries: Vec<Entry>,

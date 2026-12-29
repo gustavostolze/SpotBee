@@ -84,6 +84,7 @@ pub enum PlaybackStatus {
 /// Snapshot leve lido pela CLI ou UI para renderização de status.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackSnapshot {
+    pub occurrence_id: Option<i64>,
     pub status: PlaybackStatus,
     pub current_track: Option<TrackSummary>,
     pub queue_index: Option<usize>,

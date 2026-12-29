@@ -113,6 +113,7 @@ type FetchPage = Box<dyn FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send
 /// O cursor é global. A engine mantém só a página atual quando há uma fonte paginada.
 #[derive(Default)]
 pub(crate) struct PlaybackQueue {
+    pub occurrence_id: Option<i64>,
     page: QueueManager,
     offset: usize,
     len: usize,

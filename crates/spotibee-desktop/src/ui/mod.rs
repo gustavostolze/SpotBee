@@ -425,6 +425,12 @@ impl App {
             label(ui, artist, 149., "ARTISTA", 12., MUTED);
             label(ui, album, 149., "ÁLBUM", 12., MUTED);
         }
+        if matches!(
+            self.catalog.view.source,
+            spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
+        ) {
+            label(ui, x + width - 113., 149., "INCLUSÃO", 11., MUTED);
+        }
         icon(ui, Icon::Time, rect(x + width - 29., 140., 18., 18.));
         ui.painter().rect_filled(rect(x, 168., width, 1.), 0., LINE);
 
@@ -516,7 +522,11 @@ impl App {
                     .snapshot
                     .current_track
                     .as_ref()
-                    .is_some_and(|t| t.id == item.track.id)
+                    .is_some_and(|t| {
+                        t.id == item.track.id
+                            && (item.occurrence_id.is_none()
+                                || item.occurrence_id == self.player.snapshot.occurrence_id)
+                    })
                     .then_some(self.player.snapshot.status);
                 let action = rows::draw(ui, &mut self.artwork, area, item, index, selected, active);
                 if matches!(
@@ -560,6 +570,18 @@ impl App {
                             self.player.controller.enqueue(item.track.id, next)
                         };
                         self.player.command(result);
+                    }
+                    rows::Action::Remove => {
+                        let task = match (self.catalog.view.source.clone(), item.occurrence_id) {
+                            (spotibee_core::Collection::Playlist(id), Some(key)) => {
+                                crate::playlists::Task::Remove(id, key)
+                            }
+                            (spotibee_core::Collection::Favorites, _) => {
+                                crate::playlists::Task::Favorite(item.track.id, false)
+                            }
+                            _ => continue,
+                        };
+                        self.catalog.playlist(task);
                     }
                     rows::Action::Playlist => self.catalog.picker(true, Some(item.track.id)),
                     rows::Action::Toggle => self.perform(transport::Action::Toggle),

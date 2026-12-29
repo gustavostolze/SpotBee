@@ -11,18 +11,27 @@ pub(super) enum Action {
     Album(i64),
     Enqueue(bool),
     Playlist,
+    Remove,
 }
 
-pub(super) fn menu(response: &Response, track: bool) -> Option<Action> {
+pub(super) fn menu(response: &Response, track: bool, removable: bool) -> Option<Action> {
     let mut action = None;
     response.container_context_menu(|ui| {
         for (label, choice) in [
             ("Reproduzir agora", Action::Play),
             ("Tocar a seguir", Action::Enqueue(true)),
             ("Adicionar ao fim da fila", Action::Enqueue(false)),
-            ("Adicionar à playlist ou Favoritas", Action::Playlist),
+            (
+                if track {
+                    "Adicionar à playlist ou Favoritas"
+                } else {
+                    "Criar playlist da pasta"
+                },
+                Action::Playlist,
+            ),
+            ("Remover desta coleção", Action::Remove),
         ] {
-            if !track && choice == Action::Playlist {
+            if !removable && choice == Action::Remove {
                 continue;
             }
             if ui.button(label).clicked() {
@@ -79,8 +88,13 @@ pub(super) fn draw(
     let width = area.width() - 16.;
     let y = area.center().y;
     let columns = columns(x, width);
+    let end = if item.added_local.is_some() {
+        x + width - 117.
+    } else {
+        x + width - 56.
+    };
     let track = &item.track;
-    let id = ui.make_persistent_id(("track", index, track.id));
+    let id = ui.make_persistent_id(("track", index, track.id, item.occurrence_id));
     let sense = if ui.clip_rect().contains(area.center()) {
         Sense::click()
     } else {
@@ -138,7 +152,7 @@ pub(super) fn draw(
     cell(
         ui,
         x + 90.,
-        columns.map_or(x + width - 56., |(artist, _)| artist - 7.),
+        columns.map_or(end, |(artist, _)| artist - 7.),
         if columns.is_none() { y - 10. } else { y },
         &track.title,
         14.,
@@ -155,7 +169,7 @@ pub(super) fn draw(
         let album_clicked = link(
             ui,
             id.with("album"),
-            rect(album, y - 13., x + width - 56. - album, 26.),
+            rect(album, y - 13., end - album, 26.),
             track.album.as_deref(),
             MUTED,
         );
@@ -165,7 +179,7 @@ pub(super) fn draw(
             link(
                 ui,
                 id.with("artist"),
-                rect(x + 90., y, width - 146., 21.),
+                rect(x + 90., y, end - x - 90., 21.),
                 track.artist.as_deref(),
                 MUTED,
             ),
@@ -173,13 +187,29 @@ pub(super) fn draw(
         )
     };
     ui.painter().text(
-        pos2(x + width - 5., y),
+        pos2(
+            x + width - 5.,
+            if item.added_local.is_some() {
+                y - 9.
+            } else {
+                y
+            },
+        ),
         Align2::RIGHT_CENTER,
         clock(track.duration_ms),
         FontId::proportional(14.),
         MUTED,
     );
-    if let Some(action) = menu(&row, true) {
+    if let Some(added) = &item.added_local {
+        ui.painter().text(
+            pos2(x + width - 5., y + 10.),
+            Align2::RIGHT_CENTER,
+            added,
+            FontId::proportional(11.),
+            MUTED,
+        );
+    }
+    if let Some(action) = menu(&row, true, item.added_local.is_some()) {
         return action;
     }
     if play.clicked() {
@@ -238,6 +268,8 @@ mod tests {
         let ctx = Context::default();
         let mut art = Artwork::new(ctx.clone()).unwrap();
         let item = LibraryTrack {
+            occurrence_id: None,
+            added_local: None,
             artist_id: Some(5),
             album_id: Some(8),
             artwork_cache_path: None,

@@ -51,13 +51,33 @@ impl App {
         list.shrink_clip_rect(body);
         let lists = &self.catalog.lists;
         let mut offset = None;
+        let mut target = None;
         ScrollArea::vertical()
             .id_salt("playlists")
             .show(&mut list, |ui| {
-                ui.label(RichText::new("Favoritas").color(GOLD).size(15.));
+                if ui
+                    .selectable_label(false, RichText::new("Favoritas").color(GOLD).size(15.))
+                    .clicked()
+                {
+                    target = Some(("Favoritas".into(), spotibee_core::Collection::Favorites));
+                }
                 for entry in &lists.entries {
-                    ui.add(Label::new(RichText::new(&entry.name).size(14.).color(SUB)).truncate())
-                        .on_hover_text(&entry.description);
+                    if ui
+                        .add(
+                            Button::selectable(
+                                false,
+                                RichText::new(&entry.name).size(14.).color(SUB),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&entry.description)
+                        .clicked()
+                    {
+                        target = Some((
+                            entry.name.clone(),
+                            spotibee_core::Collection::Playlist(entry.id),
+                        ));
+                    }
                 }
                 offset = pagination(ui, lists);
                 if !self.import.status.is_empty() {
@@ -71,6 +91,14 @@ impl App {
                     );
                 }
             });
+        if let Some((title, source)) = target {
+            self.catalog.visit(crate::catalog::View {
+                title,
+                source,
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
         if let Some(offset) = offset {
             self.catalog.list_page(offset);
         }
@@ -152,7 +180,15 @@ impl App {
                     )
                     .clicked()
                 {
-                    task = Some(Task::Create(lists.name.clone(), lists.track));
+                    task = Some(if lists.folder {
+                        Task::Folder(
+                            lists.name.clone(),
+                            self.catalog.view.source.clone(),
+                            self.catalog.view.query.clone(),
+                        )
+                    } else {
+                        Task::Create(lists.name.clone(), lists.track)
+                    });
                 }
             });
             if ui.button("Cancelar").clicked() {

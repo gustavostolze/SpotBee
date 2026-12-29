@@ -101,6 +101,7 @@ struct SharedUiState {
     status: PlaybackStatus,
     current_track: Option<TrackSummary>,
     queue_index: Option<usize>,
+    occurrence_id: Option<i64>,
     queue_len: usize,
     duration_ms: u64,
     output_sample_rate: u32,
@@ -113,6 +114,7 @@ impl Default for SharedUiState {
             status: PlaybackStatus::Stopped,
             current_track: None,
             queue_index: None,
+            occurrence_id: None,
             queue_len: 0,
             duration_ms: 0,
             output_sample_rate: 44_100,
@@ -454,6 +456,7 @@ impl PlayerController {
             status: guard.status,
             current_track: guard.current_track,
             queue_index: guard.queue_index,
+            occurrence_id: guard.occurrence_id,
             queue_len: guard.queue_len,
             position_ms,
             duration_ms: guard.duration_ms,
@@ -1084,6 +1087,7 @@ impl AudioWorker {
         guard.status = self.status;
         guard.current_track = self.queue.current().cloned();
         guard.queue_index = self.queue.current_index();
+        guard.occurrence_id = self.queue.occurrence_id;
         guard.queue_len = self.queue.len();
         guard.duration_ms = self
             .decoder

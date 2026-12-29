@@ -134,7 +134,7 @@ impl App {
                 ui.make_persistent_id("playing_title"),
                 Sense::CLICK,
             );
-            let menu = rows::menu(&title, true);
+            let menu = rows::menu(&title, true, false);
             cell(ui, 99., title_end, y + 37., &track.title, 16., WHITE);
             cell(
                 ui,

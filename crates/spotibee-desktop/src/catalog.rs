@@ -382,7 +382,21 @@ impl Catalog {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
                 Reply::Playlist(result) => {
+                    if !self.lists.dialog
+                        && let Err(error) = &result
+                    {
+                        self.warning = Some(error.to_string());
+                    }
                     if self.lists.apply(result) {
+                        if matches!(
+                            self.view.source,
+                            Collection::Playlist(_) | Collection::Favorites
+                        ) || matches!(self.view.directory, Some(Directory::Playlists))
+                        {
+                            let scroll = self.view.scroll;
+                            self.refresh(Duration::ZERO);
+                            self.view.scroll = scroll;
+                        }
                         self.picker(false, None);
                         ctx.request_repaint();
                     }
@@ -485,6 +499,8 @@ mod tests {
         let mut catalog = Catalog::connect(tx, rx);
         catalog.poll(&ctx);
         let row = LibraryTrack {
+            occurrence_id: None,
+            added_local: None,
             artist_id: Some(5),
             album_id: Some(8),
             artwork_cache_path: None,

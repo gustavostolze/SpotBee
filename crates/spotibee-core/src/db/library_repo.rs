@@ -673,6 +673,8 @@ pub fn track_page(
 
 pub(crate) fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
+        occurrence_id: None,
+        added_local: None,
         artist_id: row.get(12)?,
         album_id: row.get(13)?,
         track: map_track_summary(row)?,

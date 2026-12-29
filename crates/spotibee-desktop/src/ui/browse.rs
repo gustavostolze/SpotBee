@@ -131,6 +131,7 @@ impl App {
                 ("Músicas", None),
                 ("Artistas", Some(Directory::Artists)),
                 ("Álbuns", Some(Directory::Albums)),
+                ("Playlists", Some(Directory::Playlists)),
             ]
             .into_iter()
             .enumerate()
@@ -170,10 +171,15 @@ impl App {
                 Sense::click(),
             )
             .on_hover_text(&path);
-        if let Some(action) = rows::menu(&title, false)
+        if let Some(action) = rows::menu(&title, false, false)
             && let Some(first) = self.catalog.first()
         {
             match action {
+                rows::Action::Playlist => {
+                    self.catalog.picker(true, None);
+                    self.catalog.lists.folder = true;
+                    self.catalog.lists.name = self.catalog.view.title.clone();
+                }
                 rows::Action::Play => {
                     self.player
                         .play(&self.config, &self.catalog, 0, first.clone())
@@ -313,6 +319,11 @@ impl App {
                 );
                 if r.clicked() {
                     target = Some(match self.catalog.view.directory.as_ref() {
+                        Some(Directory::Playlists) => View {
+                            title: entry.name.clone(),
+                            source: Collection::Playlist(entry.id),
+                            ..Default::default()
+                        },
                         Some(Directory::Roots) => {
                             let root = format!("{}/", entry.name.trim_end_matches('/'));
                             View::folder(entry.id, root.clone(), root, self.catalog.recursive)
