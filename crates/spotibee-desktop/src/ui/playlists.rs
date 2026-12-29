@@ -29,6 +29,9 @@ fn pagination(ui: &mut Ui, lists: &Lists) -> Option<usize> {
 impl App {
     pub(super) fn playlist_side(&mut self, ui: &mut Ui, left: f32, h: f32) {
         let expanded = left > RAIL;
+        if !expanded && h < 390. {
+            return;
+        }
         let add = rect(left - 54., if h < 390. { 18. } else { 350. }, 34., 34.);
         if h >= 390. && expanded {
             label(ui, 22., 367., "PLAYLISTS", 12., MUTED);

@@ -59,8 +59,28 @@ fn cell(ui: &Ui, x: f32, end: f32, y: f32, text: &str, size: f32, color: Color32
 }
 
 fn hit(ui: &Ui, area: Rect, key: &str) -> Response {
-    ui.interact(area, ui.make_persistent_id(key), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
+    let r = ui
+        .interact(area, ui.make_persistent_id(key), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let name = match key {
+        "home" => "Início",
+        "music" => "Músicas",
+        "import" => "Importar pasta",
+        "add_playlist" => "Adicionar à playlist ou Favoritas",
+        "edit_playlist" => "Editar playlist",
+        "sort_selector" => "Ordenação, colunas e densidade",
+        "duration" => "Duração",
+        "resume_home" => "Retomar reprodução",
+        "pin_home" => "Alternar fixação no início",
+        "up" => "Pasta superior",
+        "children" => "Subpastas",
+        "recursive" => "Incluir subpastas",
+        _ => key,
+    };
+    if !matches!(key, "play_pause" | "shuffle" | "repeat" | "queue") {
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    }
+    r
 }
 
 fn focus_outline(ui: &Ui, response: &Response, area: Rect) {
@@ -113,9 +133,7 @@ impl App {
 
     fn nav(&mut self, ui: &mut Ui, h: f32, left: f32) {
         ui.painter().rect_filled(rect(0., 0., left, h), 0., PANEL);
-        if h >= 390. || left > RAIL {
-            icon(ui, Icon::Logo, rect(21., 23., 34., 34.));
-        }
+        icon(ui, Icon::Logo, rect(21., 23., 34., 34.));
         let expanded = left > RAIL;
         if expanded {
             label(ui, 63., 39., "Spotibee", 25., WHITE);
@@ -397,6 +415,11 @@ impl App {
                 .frame(Frame::NONE)
                 .desired_width(width),
         );
+        let response = response.accessible_name(if local_only {
+            "Filtrar coleção"
+        } else {
+            "Pesquisar na biblioteca"
+        });
         if global || local {
             response.request_focus();
         }
@@ -507,8 +530,14 @@ impl App {
                 spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
             );
             focus_outline(ui, &button, button.rect);
+            let by_key = can_search
+                && !ui.ctx().text_edit_focused()
+                && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10));
+            if by_key {
+                Popup::open_id(ui.ctx(), Popup::default_response_id(&button));
+            }
             if let Some(action) = Popup::menu(&button)
-                .show(|ui| rows::options(ui, true, removable, true))
+                .show(|ui| rows::options(ui, true, removable, true, by_key))
                 .and_then(|r| r.inner)
             {
                 self.batch_action(action);

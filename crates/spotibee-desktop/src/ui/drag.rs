@@ -29,12 +29,20 @@ pub(super) fn row(ui: &Ui, group: Id, id: i64, area: Rect, handle: Rect) -> Opti
     if moving.1 == id {
         return None;
     }
+    ui.painter().rect_stroke(
+        area.shrink(1.),
+        5.,
+        Stroke::new(1., GOLD),
+        StrokeKind::Inside,
+    );
     let after = pos.y >= area.center().y;
     let y = if after {
         area.bottom() - 2.
     } else {
         area.top() + 2.
     };
+    ui.painter()
+        .circle_filled(pos2(area.left() + 4., y), 4., GOLD);
     ui.painter().hline(area.x_range(), y, Stroke::new(3., GOLD));
     if ui.input(|i| i.pointer.primary_released()) {
         DragAndDrop::clear_payload(ui.ctx());

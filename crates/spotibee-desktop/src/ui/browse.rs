@@ -4,7 +4,13 @@ use spotibee_core::{Collection, Directory};
 
 impl App {
     pub(super) fn destinations(&mut self, ui: &mut Ui, left: f32, h: f32) {
-        let area = rect(12., 216., left - 24., 41.);
+        let short = h < 350.;
+        let area = if short {
+            rect(12., 212., left - 24., 35.)
+        } else {
+            rect(12., 216., left - 24., 41.)
+        };
+        let y = area.center().y;
         let r = hit(ui, area, "Artistas").on_hover_text("Artistas");
         if matches!(
             self.catalog.view.directory,
@@ -18,11 +24,11 @@ impl App {
         }
         focus_outline(ui, &r, area);
         ui.painter()
-            .circle_stroke(pos2(35., 231.), 5., Stroke::new(1.6, SUB));
+            .circle_stroke(pos2(35., y - 5.), 5., Stroke::new(1.6, SUB));
         ui.painter()
-            .line_segment([pos2(27., 242.), pos2(43., 242.)], Stroke::new(2., SUB));
+            .line_segment([pos2(27., y + 6.), pos2(43., y + 6.)], Stroke::new(2., SUB));
         if left > RAIL {
-            label(ui, 59., 236., "Artistas", 15., SUB);
+            label(ui, 59., y, "Artistas", 15., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {
@@ -32,7 +38,8 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        let area = area.translate(vec2(0., 46.));
+        let area = area.translate(vec2(0., if short { 37. } else { 46. }));
+        let y = area.center().y;
         let r = hit(ui, area, "Álbuns").on_hover_text("Álbuns");
         if matches!(self.catalog.view.directory, Some(Directory::Albums))
             || matches!(self.catalog.view.source, Collection::Album(_))
@@ -45,10 +52,10 @@ impl App {
         focus_outline(ui, &r, area);
         for radius in [3., 10.] {
             ui.painter()
-                .circle_stroke(pos2(35., 282.), radius, Stroke::new(1.6, SUB));
+                .circle_stroke(pos2(35., y), radius, Stroke::new(1.6, SUB));
         }
         if left > RAIL {
-            label(ui, 59., 282., "Álbuns", 15., SUB);
+            label(ui, 59., y, "Álbuns", 15., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {
@@ -58,15 +65,20 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        let area = rect(12., 305., left - 24., 38.);
+        let area = if short {
+            area.translate(vec2(0., 37.))
+        } else {
+            rect(12., 305., left - 24., 38.)
+        };
+        let y = area.center().y;
         let r = hit(ui, area, "Pastas").on_hover_text("Pastas");
         if r.hovered() || matches!(self.catalog.view.source, Collection::Folder(..)) {
             ui.painter().rect_filled(area, 6., LINE);
         }
         focus_outline(ui, &r, area);
-        icon(ui, Icon::Folder, rect(24., 311., 23., 23.));
+        icon(ui, Icon::Folder, rect(24., y - 12., 23., 23.));
         if left > RAIL {
-            label(ui, 59., 324., "Pastas", 15., SUB);
+            label(ui, 59., y, "Pastas", 15., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {

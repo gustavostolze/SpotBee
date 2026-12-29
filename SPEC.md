@@ -413,6 +413,8 @@ Manter Home, Músicas, Artistas, Álbuns, Playlists e Pastas acessíveis pela la
 
 Separar preferências locais do desktop do catálogo compartilhado. Validar a largura mínima com escala de 150% no monitor vertical. Redimensionar acompanhando o ponteiro e solicitar repaints só durante transições, interação, atualização de dados ou progresso ativo.
 
+O desktop guarda os três perfis no arquivo local `desktop.json`, ao lado do catálogo. O seletor de ordenação abre **Colunas e densidade** para a tela e a largura atuais. As linhas usam 50 pontos no perfil confortável e 36 no compacto. F10 ou o botão direito em Biblioteca abre as opções de restauração e redução de movimento. Shift + F10 abre as ações da seleção. Com foco nas barras de volume ou progresso, as setas ajustam o próprio controle. Os controles desenhados pelo desktop expõem nomes ao AccessKit do eframe.
+
 ### Fila e sessões · 2.3 e 2.7
 
 O core controla a sequência pelo `PlayerController`. A interface solicita comandos e páginas da fila ativa. A 2.1 captura consulta e índice e carrega até 128 resumos por página. A 2.7.1 ordena as pendentes em SQLite com uma semente por ciclo, preserva as posições manuais e registra no histórico somente ocorrências iniciadas. A feature `functions` do rusqlite permite calcular a chave de cada ocorrência sem carregar os IDs na interface. A fila salva pela CLI não representa a fila ativa do desktop.

@@ -194,7 +194,7 @@ impl Panels {
                 self.right.dismiss();
             }
         }
-        let duration = if self.reduced { 0.001 } else { 0.16 };
+        let duration = if self.reduced { 0. } else { 0.16 };
         let l =
             ctx.animate_bool_with_time(ui.make_persistent_id("nav_open"), self.left.open, duration);
         let r = ctx.animate_bool_with_time(
@@ -287,12 +287,43 @@ impl App {
         self.nav(&mut panel, h, nav);
         let toggle = rect(18., 73., 36., 36.);
         let left = button(ui, toggle, "Biblioteca", self.panels.left.open);
-        left.context_menu(|ui| {
-            if ui.button("Restaurar layout padrão").clicked() {
+        let left = left.on_hover_text("Botão direito ou F10 para opções");
+        let options = ui.make_persistent_id("options");
+        let by_key = !shortcuts::overlay_open(ui.ctx())
+            && !self.import.choosing_folder()
+            && ui.input_mut(|i| i.focused && i.consume_key(Modifiers::NONE, Key::F10));
+        if by_key || left.secondary_clicked() {
+            Popup::open_id(ui.ctx(), options);
+        }
+        Popup::menu(&left).id(options).open_memory(None).show(|ui| {
+            let reset = ui.button("Restaurar layout padrão");
+            if by_key {
+                reset.request_focus();
+            }
+            if reset.clicked() {
                 self.panels.reset_layout();
                 ui.close();
             }
+            if ui.button("Nova playlist").clicked() {
+                self.catalog.picker(true, None);
+                ui.close();
+            }
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
+            ui.menu_button("Atalhos", |ui| {
+                for hint in [
+                    "Ctrl+K · Buscar na biblioteca",
+                    "Ctrl+F · Filtrar coleção",
+                    "Espaço · Reproduzir ou pausar",
+                    "Esquerda e direita · 5 s, com Shift 15 s",
+                    "Ctrl+Esquerda e direita · Trocar faixa",
+                    "Ctrl+Cima e baixo · Volume",
+                    "Ctrl+A · Selecionar tudo",
+                    "Shift+F10 · Ações da seleção",
+                    "Alt+Esquerda e direita · Histórico",
+                ] {
+                    ui.label(hint);
+                }
+            });
         });
         for y in [85., 91., 97.] {
             ui.painter()
@@ -393,6 +424,24 @@ mod tests {
         assert!(panels.right.open);
         panels.right.dismiss();
         assert!(panels.right.open);
+    }
+
+    #[test]
+    fn movimento_reduzido_recolhe_sem_quadros_intermediarios() {
+        let ctx = Context::default();
+        let mut panels = Panels {
+            reduced: true,
+            ..Default::default()
+        };
+        for open in [true, false] {
+            ctx.run_ui(RawInput::default(), |ui| {
+                panels.switch(1280.);
+                panels.right.open = open;
+                let layout = panels.layout(ui, 1280., 700.);
+                assert_eq!(layout.info, if open { RIGHT } else { 0. });
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]

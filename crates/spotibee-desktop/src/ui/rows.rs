@@ -48,6 +48,16 @@ pub(super) fn rating(ui: &Ui, id: Id, area: Rect, value: Option<u8>) -> Option<A
         .interact(area, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Avaliar de 0 a 5 estrelas");
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            true,
+            format!(
+                "Avaliar · {}",
+                value.map_or_else(|| "Sem nota".into(), stars)
+            ),
+        )
+    });
     focus_outline(ui, &response, area);
     if response.hovered() {
         ui.painter().rect_filled(area, 4., BG);
@@ -65,12 +75,18 @@ pub(super) fn rating(ui: &Ui, id: Id, area: Rect, value: Option<u8>) -> Option<A
 pub(super) fn menu(response: &Response, track: bool, removable: bool) -> Option<Action> {
     let mut action = None;
     response.container_context_menu(|ui| {
-        action = options(ui, track, removable, false);
+        action = options(ui, track, removable, false, false);
     });
     action
 }
 
-pub(super) fn options(ui: &mut Ui, track: bool, removable: bool, group: bool) -> Option<Action> {
+pub(super) fn options(
+    ui: &mut Ui,
+    track: bool,
+    removable: bool,
+    group: bool,
+    focus: bool,
+) -> Option<Action> {
     let mut action = None;
     for (label, choice) in [
         ("Reproduzir agora", Action::Play),
@@ -89,7 +105,11 @@ pub(super) fn options(ui: &mut Ui, track: bool, removable: bool, group: bool) ->
         if (!removable && choice == Action::Remove) || (group && choice == Action::Play) {
             continue;
         }
-        if ui.button(label).clicked() {
+        let button = ui.button(label);
+        if focus && choice == Action::Enqueue(true) {
+            button.request_focus();
+        }
+        if button.clicked() {
             action = Some(choice);
             ui.close();
         }
@@ -106,9 +126,13 @@ pub(super) fn options(ui: &mut Ui, track: bool, removable: bool, group: bool) ->
 
 fn link(ui: &Ui, id: Id, area: Rect, value: Option<&str>, color: Color32) -> bool {
     let response = value.map(|_| {
-        ui.interact(area, id, Sense::CLICK)
+        ui.interact(area, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
     });
+    if let Some(r) = &response {
+        r.widget_info(|| WidgetInfo::labeled(Role::Link, true, value.unwrap_or_default()));
+        focus_outline(ui, r, area);
+    }
     let hover = response.as_ref().is_some_and(Response::hovered);
     cell(
         ui,
@@ -153,6 +177,18 @@ pub(super) fn draw(
         Sense::CLICK
     };
     let row = ui.interact(area, id, sense);
+    row.widget_info(|| {
+        WidgetInfo::selected(
+            Role::Button,
+            true,
+            selected,
+            format!(
+                "{} · {}",
+                track.title,
+                track.artist.as_deref().unwrap_or_default()
+            ),
+        )
+    });
     let hover = ui.rect_contains_pointer(area);
     if selected || hover || active.is_some() {
         let fill = match (selected, hover) {
@@ -172,6 +208,17 @@ pub(super) fn draw(
             Sense::CLICK,
         )
         .on_hover_cursor(CursorIcon::PointingHand);
+    play.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            true,
+            if active == Some(PlaybackStatus::Playing) {
+                "Pausar"
+            } else {
+                "Reproduzir"
+            },
+        )
+    });
     if let Some(symbol) = indicator(active, hover) {
         if !matches!(symbol, Icon::Bars) {
             ui.painter().circle_filled(

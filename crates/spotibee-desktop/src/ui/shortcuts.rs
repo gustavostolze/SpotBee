@@ -103,9 +103,27 @@ impl Keyboard {
             return actions;
         }
         let focus = ctx.memory(|m| m.focused());
-        if focus.is_some_and(|id| {
-            id == ui.make_persistent_id("seek") || id == ui.make_persistent_id("volume")
-        }) {
+        let volume = focus == Some(ui.make_persistent_id("volume"));
+        if volume || focus == Some(ui.make_persistent_id("seek")) {
+            ctx.input_mut(|i| {
+                if i.modifiers.any() {
+                    return;
+                }
+                for (key, sign) in [
+                    (Key::ArrowLeft, -1),
+                    (Key::ArrowDown, -1),
+                    (Key::ArrowRight, 1),
+                    (Key::ArrowUp, 1),
+                ] {
+                    if i.consume_key(Modifiers::NONE, key) {
+                        actions.push(if volume {
+                            Action::Volume(sign)
+                        } else {
+                            Action::Seek(i64::from(sign) * 5000)
+                        });
+                    }
+                }
+            });
             return actions;
         }
         let navigating = self.had_focus || focus.is_some();
@@ -284,6 +302,26 @@ mod tests {
     use crate::ui::{GOLD, focus_outline, hit, rect};
     use Key::*;
 
+    #[test]
+    fn icone_de_importacao_tem_nome_na_arvore_acessivel() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            hit(ui, rect(15., 15., 40., 40.), "import");
+        });
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .is_some_and(|tree| tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Importar pasta")))
+        );
+        output.drop_without_applying_deltas();
+    }
+
     fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
             key,
@@ -439,6 +477,23 @@ mod tests {
         }
         assert_eq!(clicks, 1);
         assert_eq!(actions, [Action::Previous]);
+    }
+
+    #[test]
+    fn setas_no_controle_focado_ajustam_o_proprio_valor() {
+        for (key, expected) in [("volume", Action::Volume(1)), ("seek", Action::Seek(5000))] {
+            frame(
+                &Context::default(),
+                input(vec![press(ArrowRight, Modifiers::NONE)]),
+                |ui| {
+                    ui.memory_mut(|m| m.request_focus(ui.make_persistent_id(key)));
+                    assert_eq!(
+                        Keyboard::before_widgets(ui.ctx(), false).consume(ui),
+                        [expected]
+                    );
+                },
+            );
+        }
     }
 
     #[test]

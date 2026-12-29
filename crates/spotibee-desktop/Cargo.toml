@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11", "clipboard"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 rfd = "0.18"

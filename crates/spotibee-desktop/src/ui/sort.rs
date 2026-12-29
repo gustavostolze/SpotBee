@@ -166,13 +166,23 @@ impl App {
                 .iter()
                 .any(|(f, ..)| f.sort() == Some(order.key))
         {
-            let direction = if order.descending { "↓" } else { "↑" };
+            let dy = if order.descending { 3. } else { -3. };
+            let center = pos2(x + 115., 149.);
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    center + vec2(-4., -dy),
+                    center + vec2(4., -dy),
+                    center + vec2(0., dy),
+                ],
+                GOLD,
+                Stroke::NONE,
+            ));
             cell(
                 ui,
-                x + 114.,
+                x + 125.,
                 layout.title_end - 4.,
                 149.,
-                &format!("{direction} {}", name(order.key, dated)),
+                name(order.key, dated),
                 11.,
                 GOLD,
             );

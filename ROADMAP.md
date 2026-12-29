@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.9.3 concluída. A próxima entrega é a **2.9.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.9.4 concluída. A próxima entrega é a **2.10.1**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -370,7 +370,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - [x] **2.9.1** Persistir preferências por categoria de largura e restaurar padrões.
 - [x] **2.9.2** Configurar colunas, larguras, ordem e densidade por tela.
 - [x] **2.9.3** Adicionar seleção múltipla e operações em lote com tratamento de duplicatas.
-- [ ] **2.9.4** Revisar atalhos, acessibilidade, legibilidade, redução de movimento e feedback de arraste.
+- [x] **2.9.4** Revisar atalhos, acessibilidade, legibilidade, redução de movimento e feedback de arraste.
 
 **Aceite.** Ao voltar à janela ampla, recuperar as escolhas desse perfil. Selecionar toda a visão sem materializar a biblioteca. Operações em lote respeitam as opções de duplicatas.
 
@@ -381,6 +381,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.9.2 concluída** — Consulta paginada traz gêneros e informações técnicas sem multiplicar linhas. Título flexível e capa ancorados. Xvfb confirmou mudanças de largura, troca de álbum e artista, formato e linhas de 36 pontos em Músicas, playlist independente a 50, persistência e restauração. Formatação, Clippy e 101 testes passaram no Linux.
 
 **2.9.3 concluída** — Ctrl+A guarda um intervalo e Ctrl+clique apenas exceções. Testados seleção entre páginas, fila FIFO, notas, Favoritas, remoção, rollback e duplicatas. Inserir e verificar 100 mil faixas em memória levou 1,48 s em debug. Xvfb confirmou Shift, Ctrl, menu, cancelamento, somente novas, fila e Voltar. Formatação, Clippy e 105 testes passaram no Linux.
+
+**2.9.4 concluída** — AccessKit habilitado para expor os controles às tecnologias assistivas. Testados nome acessível, foco nas barras e movimento reduzido. Xvfb confirmou F10, Shift+F10, Tab, Esc, arraste e escalas 100%, 125%, 150% e 200%, incluindo 768 × 1336 a 150%. Sem ensaio humano com leitor de tela nem troca física de monitor. Formatação, Clippy e 108 testes passaram no Linux. Release Linux, testes nas versões mínimas e compilação cruzada Windows x64 GNU aprovados. Execução nativa no Windows e escuta humana seguem pendentes.
 
 #### 2.10 — Integração e estabilização
 
@@ -425,4 +427,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.9.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Revisar atalhos, acessibilidade, legibilidade, redução de movimento e feedback de arraste.
+**Próximo passo previsto · 2.10.1.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Atualizar incrementalmente em segundo plano ao abrir e com F5.

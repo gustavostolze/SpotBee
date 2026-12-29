@@ -20,6 +20,29 @@ fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Respons
             Sense::hover()
         },
     );
+    r.widget_info(|| {
+        WidgetInfo::slider(
+            enabled,
+            (value * 100.).round() as f64,
+            if key == "volume" {
+                "Volume (%)"
+            } else {
+                "Progresso (%)"
+            },
+        )
+    });
+    if enabled && r.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                r.id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+    }
     if enabled {
         r = r.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -187,6 +210,11 @@ impl App {
             let area = Rect::from_center_size(center, Vec2::splat(42.));
             let key = if i == 1 { "play_pause" } else { hint };
             let response = enabled.then(|| hit(ui, area, key).on_hover_text(hint));
+            if i == 1
+                && let Some(r) = &response
+            {
+                r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, hint));
+            }
             if i == 1 || response.as_ref().is_some_and(Response::hovered) {
                 ui.painter().circle_filled(
                     center,
@@ -312,11 +340,13 @@ impl App {
         label(ui, cx + span + 16., y + 72., &clock(duration), 13., SUB);
         let y = if compact { top - 12. } else { top };
         let queue = rect(w - 234., y + 29., 36., 38.);
-        let r = hit(ui, queue, "queue").on_hover_text(if self.panels.queue {
+        let hint = if self.panels.queue {
             "Informações da faixa"
         } else {
             "Fila de reprodução"
-        });
+        };
+        let r = hit(ui, queue, "queue").on_hover_text(hint);
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, hint));
         focus_outline(ui, &r, queue);
         for i in 0..3 {
             let pos = queue.min + vec2(8., 12. + i as f32 * 7.);
