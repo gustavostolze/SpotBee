@@ -362,6 +362,7 @@ struct AudioWorker {
 
     status: PlaybackStatus,
     decoder_eof: bool,
+    seeked_to_end: bool,
     running: bool,
 }
 
@@ -387,6 +388,7 @@ impl AudioWorker {
             pcm_offset: 0,
             status: PlaybackStatus::Stopped,
             decoder_eof: false,
+            seeked_to_end: false,
             running: true,
         }
     }
@@ -497,13 +499,22 @@ impl AudioWorker {
                 self.perform_seek(target_ms);
             }
             PlayerCommand::SeekRelativeMs(delta_ms) => {
-                let current_ms = self.current_position_ms();
-                let target = if delta_ms >= 0 {
-                    current_ms.saturating_add(delta_ms as u64)
-                } else {
-                    current_ms.saturating_sub(delta_ms.unsigned_abs())
+                let Some(decoder) = &self.decoder else {
+                    return;
                 };
-                self.perform_seek(target);
+                // O snapshot do cliente pode anteceder o último seek. A duração
+                // exata já aponta para EOF em formatos como FLAC.
+                let current_ms = self.current_position_ms();
+                let duration = decoder.spec().duration_ms;
+                let mut target = current_ms.saturating_add_signed(delta_ms);
+                if duration > 0 {
+                    target = target.min(duration - 1);
+                }
+                // A posição real pode ser o início do último pacote. Repetir
+                // o salto até o fim reiniciaria o mesmo trecho de áudio.
+                if target != current_ms && !(delta_ms > 0 && self.seeked_to_end) {
+                    self.perform_seek(target);
+                }
             }
             PlayerCommand::SetVolume(vol) => {
                 self.atomics.set_volume(vol);
@@ -623,6 +634,7 @@ impl AudioWorker {
         self.atomics.set_played_frames(initial_frames);
         self.atomics.set_paused(false);
 
+        self.seeked_to_end = false;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
         self.status = PlaybackStatus::Playing;
@@ -659,6 +671,8 @@ impl AudioWorker {
 
         match decoder.seek_ms(target_ms) {
             Ok(actual_ms) => {
+                let duration = decoder.spec().duration_ms;
+                self.seeked_to_end = duration > 0 && target_ms >= duration - 1;
                 self.flush_ring_buffer();
                 if let Some(conv) = self.converter.as_mut() {
                     conv.reset();
@@ -940,6 +954,44 @@ mod tests {
         player.resume().unwrap();
         assert_eq!(started.recv_timeout(timeout).unwrap(), 2);
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn seeks_relativos_acumulam_e_respeitam_limites_em_pausa() {
+        let wav = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        crate::audio::decoder::tests::write_wav(wav.path(), 48_000, 12.);
+        let atomics = Arc::new(SharedAudioAtomics::new(0.));
+        let mut worker = AudioWorker::new(
+            mpsc::channel().1,
+            mpsc::channel().0,
+            atomics.clone(),
+            Arc::default(),
+        );
+        worker.decoder = Some(AudioDecoder::open(wav.path(), 0).unwrap());
+        worker.status = PlaybackStatus::Playing;
+        worker.handle_command(PlayerCommand::Pause);
+
+        for (delta, expected) in [
+            (5_000, 4_950..=5_000),
+            (5_000, 9_900..=10_000),
+            (15_000, 11_950..=11_999),
+            (-15_000, 0..=0),
+        ] {
+            worker.handle_command(PlayerCommand::SeekRelativeMs(delta));
+            // O Symphonia retorna a posição real do início do pacote.
+            assert!(expected.contains(&worker.current_position_ms()));
+            assert_eq!(worker.status, PlaybackStatus::Paused);
+            assert!(atomics.is_paused());
+        }
+
+        worker.handle_command(PlayerCommand::SeekRelativeMs(15_000));
+        assert!(worker.current_position_ms() > 11_950);
+        // Simula o consumo de alguns frames do último pacote após retomar.
+        worker.handle_command(PlayerCommand::Resume);
+        atomics.add_played_frames(100);
+        let frames = atomics.played_frames();
+        worker.handle_command(PlayerCommand::SeekRelativeMs(5_000));
+        assert_eq!(atomics.played_frames(), frames);
     }
 
     #[test]

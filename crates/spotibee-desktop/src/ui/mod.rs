@@ -1,4 +1,5 @@
 mod icons;
+mod shortcuts;
 mod transport;
 
 use std::path::Path;
@@ -9,6 +10,7 @@ use spotibee_core::PlaybackStatus;
 
 use crate::{App, Artwork};
 use icons::{Icon, icon};
+pub(super) use shortcuts::Wheel;
 
 const BG: Color32 = Color32::from_rgb(20, 21, 25);
 const PANEL: Color32 = Color32::from_rgb(26, 27, 32);
@@ -50,6 +52,13 @@ fn hit(ui: &Ui, area: Rect, key: &str) -> Response {
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+fn focus_outline(ui: &Ui, response: &Response, area: Rect) {
+    if response.has_focus() && response.focused_via() != Some(FocusDirection::None) {
+        ui.painter()
+            .rect_stroke(area, 7., Stroke::new(2., GOLD), StrokeKind::Inside);
+    }
+}
+
 fn clock(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -76,10 +85,12 @@ impl App {
         let w = ui.max_rect().width();
         let h = ui.max_rect().height() - 96.;
         ui.painter().rect_filled(ui.max_rect(), 0., BG);
+        let keyboard = shortcuts::Keyboard::before_widgets(ui.ctx(), self.import.choosing_folder());
         self.nav(ui, h);
         self.now(ui, w, h);
         self.library(ui, w, h);
         self.controls(ui, w, h);
+        self.shortcuts(ui, keyboard);
         for x in [LEFT, w - RIGHT] {
             ui.painter().rect_filled(rect(x, 0., 1., h), 0., LINE);
         }
@@ -95,7 +106,9 @@ impl App {
             .rect_filled(music, 8., Color32::from_rgb(59, 49, 32));
         icon(ui, Icon::Notes, rect(24., 133., 23., 23.));
         label(ui, 59., 144., "Músicas", 15., GOLD);
-        if hit(ui, music, "music").clicked() {
+        let response = hit(ui, music, "music");
+        focus_outline(ui, &response, music);
+        if response.clicked() {
             self.catalog.query.clear();
             self.catalog.refresh(Duration::ZERO);
             ui.ctx().request_repaint();
@@ -107,6 +120,7 @@ impl App {
             if r.hovered() {
                 ui.painter().rect_filled(area, 8., LINE);
             }
+            focus_outline(ui, &r, area);
             if r.clicked() {
                 self.import.start(self.config.clone(), ui.ctx().clone());
             }
@@ -241,6 +255,7 @@ impl App {
                 .frame(Frame::NONE)
                 .desired_width(width),
         );
+        focus_outline(ui, &response, field);
         if response.changed() {
             self.catalog.refresh(Duration::from_millis(100));
             ui.ctx().request_repaint();
@@ -324,7 +339,7 @@ impl App {
         scroll.show_rows(&mut list, 50., count, |ui, range| {
             self.catalog.visible(range.clone());
             for index in range {
-                let (area, r) = ui.allocate_exact_size(vec2(width + 16., 50.), Sense::click());
+                let (id, area) = ui.allocate_space(vec2(width + 16., 50.));
                 let y = area.center().y;
                 let Some(item) = self.catalog.row(index) else {
                     label(ui, x, y, "…", 14., MUTED);
@@ -337,7 +352,15 @@ impl App {
                     .current_track
                     .as_ref()
                     .is_some_and(|t| t.id == track.id);
-                let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                // show_rows também prepara uma linha fora da área visível.
+                let sense = if ui.clip_rect().contains(area.center()) {
+                    Sense::click()
+                } else {
+                    Sense::CLICK
+                };
+                let r = ui
+                    .interact(area, id, sense)
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 if active || r.hovered() {
                     ui.painter().rect_filled(
                         area.shrink2(vec2(0., 1.)),
@@ -349,6 +372,7 @@ impl App {
                         },
                     );
                 }
+                focus_outline(ui, &r, area.shrink(1.));
                 if active {
                     icon(ui, Icon::Bars, rect(x, y - 10., 20., 20.));
                 } else {

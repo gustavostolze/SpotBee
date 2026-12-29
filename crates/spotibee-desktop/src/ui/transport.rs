@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Toggle,
+    Previous,
+    Next,
+    Seek(i64),
+    Volume(i32),
+}
+
 fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Response, Option<f32>) {
     let mut r = ui.interact(
         area,
@@ -21,6 +30,7 @@ fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Respons
     ui.painter()
         .rect_filled(rect(area.left(), y - 2., area.width(), 4.), 2., LINE);
     if enabled {
+        focus_outline(ui, &r, area.expand2(vec2(9., 0.)));
         ui.painter()
             .rect_filled(rect(area.left(), y - 2., width, 4.), 2., GOLD);
         ui.painter()
@@ -29,7 +39,42 @@ fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Respons
     (r, input)
 }
 
+fn adjusted_volume(volume: f32, steps: i32) -> f32 {
+    (volume + steps as f32 * 0.05).clamp(0., 1.)
+}
+
 impl App {
+    pub(super) fn perform(&mut self, action: Action) {
+        let snapshot = &self.player.snapshot;
+        let controller = &self.player.controller;
+        let stopped = snapshot.status == PlaybackStatus::Stopped;
+        let result = match action {
+            Action::Toggle if stopped && snapshot.current_track.is_none() => {
+                if let Some(first) = self.catalog.first() {
+                    self.player
+                        .play(&self.config, &self.catalog, 0, first.clone());
+                }
+                return;
+            }
+            Action::Toggle if stopped => controller.resume(),
+            Action::Toggle => controller.toggle_pause(),
+            Action::Volume(steps) => {
+                let volume = adjusted_volume(snapshot.volume, steps);
+                if volume == snapshot.volume {
+                    return;
+                }
+                self.player.snapshot.volume = volume;
+                controller.set_volume(volume)
+            }
+            _ if stopped => return,
+            Action::Previous => controller.previous(),
+            Action::Next => controller.next(),
+            Action::Seek(delta) if snapshot.duration_ms > 0 => controller.seek_relative_ms(delta),
+            Action::Seek(_) => return,
+        };
+        self.player.command(result);
+    }
+
     pub(super) fn controls(&mut self, ui: &Ui, w: f32, y: f32) {
         let cx = w / 2.;
         ui.painter()
@@ -62,22 +107,23 @@ impl App {
         }
 
         let buttons = [
-            (Icon::Previous, "Anterior"),
+            (Icon::Previous, "Anterior", Action::Previous),
             if playing {
-                (Icon::Pause, "Pausar")
+                (Icon::Pause, "Pausar", Action::Toggle)
             } else {
-                (Icon::Play, "Reproduzir")
+                (Icon::Play, "Reproduzir", Action::Toggle)
             },
-            (Icon::Next, "Próxima"),
+            (Icon::Next, "Próxima", Action::Next),
         ];
-        for (i, (symbol, hint)) in buttons.into_iter().enumerate() {
+        for (i, (symbol, hint, action)) in buttons.into_iter().enumerate() {
             let center = pos2(cx + (i as f32 - 1.) * 62., y + 32.);
             let enabled = !stopped
                 || (i == 1
                     && (self.player.snapshot.current_track.is_some()
                         || self.catalog.first().is_some()));
             let area = Rect::from_center_size(center, Vec2::splat(42.));
-            let response = enabled.then(|| hit(ui, area, hint).on_hover_text(hint));
+            let key = if i == 1 { "play_pause" } else { hint };
+            let response = enabled.then(|| hit(ui, area, key).on_hover_text(hint));
             if i == 1 || response.as_ref().is_some_and(Response::hovered) {
                 ui.painter().circle_filled(
                     center,
@@ -86,23 +132,12 @@ impl App {
                 );
             }
             icon(ui, symbol, Rect::from_center_size(center, Vec2::splat(24.)));
+            if response.as_ref().is_some_and(Response::has_focus) {
+                ui.painter()
+                    .circle_stroke(center, 25., Stroke::new(2., GOLD));
+            }
             if response.is_some_and(|r| r.clicked()) {
-                if stopped && self.player.snapshot.current_track.is_none() {
-                    if let Some(first) = self.catalog.first() {
-                        self.player
-                            .play(&self.config, &self.catalog, 0, first.clone());
-                        ui.ctx().request_repaint();
-                    }
-                    continue;
-                }
-                let controller = &self.player.controller;
-                let result = match symbol {
-                    Icon::Previous => controller.previous(),
-                    Icon::Next => controller.next(),
-                    Icon::Play if stopped => controller.resume(),
-                    _ => controller.toggle_pause(),
-                };
-                self.player.command(result);
+                self.perform(action);
             }
         }
 
@@ -112,15 +147,15 @@ impl App {
             .player
             .seek_preview
             .unwrap_or(position as f32 / duration.max(1) as f32);
-        let (r, seek) = slider(
-            ui,
-            "seek",
-            rect(cx - span, y + 60., 2. * span, 24.),
-            value,
-            !stopped && duration > 0,
-        );
+        let progress = rect(cx - span, y + 60., 2. * span, 24.);
+        let seekable = !stopped && duration > 0;
+        self.wheel.progress = seekable.then(|| progress.expand2(vec2(64., 4.)));
+        let (r, seek) = slider(ui, "seek", progress, value, seekable);
         if let Some(v) = seek {
             self.player.seek_preview = Some(v);
+        } else if !r.is_pointer_button_down_on() && !r.drag_stopped() && !r.clicked() {
+            // Um arraste cancelado não deve bloquear os próximos atalhos.
+            self.player.seek_preview = None;
         }
         let shown = self
             .player
@@ -141,20 +176,30 @@ impl App {
             SUB,
         );
         label(ui, cx + span + 16., y + 72., &clock(duration), 13., SUB);
-        icon(ui, Icon::Volume, rect(w - 187., y + 36., 24., 24.));
+        let speaker = rect(w - 187., y + 36., 24., 24.);
+        let bar = rect(w - 150., y + 36., 120., 24.);
+        self.wheel.volume = Some(speaker.union(bar).expand(4.));
+        icon(ui, Icon::Volume, speaker);
         let volume = self.player.snapshot.volume;
-        let (r, input) = slider(
-            ui,
-            "volume",
-            rect(w - 150., y + 36., 120., 24.),
-            volume,
-            true,
-        );
+        let (r, input) = slider(ui, "volume", bar, volume, true);
         if let Some(v) = input {
             self.player.command(self.player.controller.set_volume(v));
         }
         if r.hovered() {
             r.on_hover_text(format!("Volume {:.0}%", volume * 100.));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_usa_passos_de_cinco_por_cento_sem_extrapolar_o_slider() {
+        assert_eq!(adjusted_volume(0.99, 1), 1.);
+        assert_eq!(adjusted_volume(0.01, -1), 0.);
+        assert_eq!(adjusted_volume(0.7, 1), 0.75);
+        assert_eq!(adjusted_volume(0.5, -5), 0.25);
     }
 }

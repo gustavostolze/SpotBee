@@ -32,6 +32,10 @@ impl Import {
         self.events.is_some()
     }
 
+    pub fn choosing_folder(&self) -> bool {
+        self.busy() && self.scanner.is_none()
+    }
+
     pub fn start(&mut self, config: AppConfig, ctx: Context) {
         if self.busy() {
             return;

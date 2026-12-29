@@ -1,4 +1,4 @@
-# Spotibee — Especificação Técnica (Fase 1 e Arquitetura Base)
+# Spotibee — Especificação Técnica (Core, CLI e Desktop)
 
 ## 1. Visão Geral
 
@@ -7,8 +7,8 @@
 - Baixíssimo consumo de RAM e CPU (inclusive em bibliotecas com dezenas de milhares de faixas).
 - Riqueza de metadados e organização de biblioteca (múltiplos artistas/gêneros, `album_artist`, múltiplos discos, capas deduplicadas, busca instantânea).
 - Separação estrita entre o **Core em Rust** e as **camadas de interface**, preparando o projeto para:
-  - **Fase 1 (atual):** Core + CLI com subcomandos diretos e player leve no terminal.
-  - **Fase 2:** UI Desktop nativa 100% em Rust com `egui` e `eframe` para Linux e Windows.
+  - **Fase 1 (concluída):** Core + CLI com subcomandos diretos e player leve no terminal.
+  - **Fase 2 (2.1 estabilizada):** UI Desktop nativa 100% em Rust com `egui` e `eframe` para Linux e Windows.
   - **Fase 3:** Recursos avançados (gapless playback, ReplayGain, EQ, smart playlists, file watcher).
   - **Fase 4:** Ponte nativa para Android (ex.: via `UniFFI` + serviço de mídia/AudioFocus/Oboe).
 
@@ -16,7 +16,7 @@
 
 ## 2. Estrutura do Workspace Cargo
 
-Na Fase 1, o workspace declara apenas `spotibee-core` e `spotibee-cli`. As pastas `spotibee-desktop` e `spotibee-android` ficam reservadas na arquitetura para entrada nas Fases 2 e 4 sem alterar o core.
+Em `92adced`, o workspace inclui core e CLI (Rust 1.89) e desktop (Rust 1.95, egui/eframe 0.38.1 com glow). Android é futuro. A árvore abaixo resume a arquitetura de origem. As seções 3 a 7 registram a base da Fase 1. Consultar as migrações versionadas e o [ROADMAP](ROADMAP.md) para o estado implementado, e as seções 8 e 9 para o plano aprovado.
 
 ```text
 spotibee/
@@ -54,8 +54,8 @@ spotibee/
 
 Para garantir que CLI (Fase 1), UI Desktop em Rust (Fase 2) e Android (Fase 4) compartilhem exatamente a mesma lógica sem acoplamento:
 
-- **`LibraryService`**: operações síncronas e paginadas de biblioteca (escanear pastas com callback/canal de progresso, listar, buscar via FTS5, consultar detalhes de faixa/álbum/artista, gerenciar playlists).
-- **`PlayerController`**: controla a engine via comandos (`PlayTrack`, `LoadQueue`, `Pause`, `Resume`, `Stop`, `Seek`, `SetVolume`, `Next`, `Previous`) e publica snapshots/eventos leves (`PlaybackStateChanged`, `TrackChanged`, `PositionUpdated`, `PlaybackEnded`, `Error`).
+- **`LibraryService`** expõe scanner, catálogo paginado, busca FTS5, detalhes de faixa, playlists e persistência. As páginas por artista e álbum são extensões planejadas.
+- **`PlayerController`** recebe comandos e publica `StateChanged`, `TrackChanged`, `PlaybackEnded` e `Error`. A posição vem de `snapshot()`. O desktop a consulta a cada 200 ms enquanto toca.
 - Nenhuma camada de UI acessa SQLite, `symphonia` ou `cpal` diretamente.
 
 ---
@@ -349,3 +349,100 @@ Subcomandos planejados para o binário `spotibee`:
 7. **Engine de áudio PCM:** implementar decodificador `symphonia` (`f32` interleaved + `seek`), adaptação de canais/sample rate, ring buffer `rtrb`, thread decodificadora, saída `cpal` e `PlayerController`.
 8. **CLI `spotibee`:** implementar os subcomandos (`scan`, `list`, `search`, `info`, `play`) e os controles interativos leves com `crossterm`.
 9. **Validação fim a fim:** indexar uma pasta real com `.mp3`/`.flac` (e demais codecs suportados), validar re-scan incremental, tocar do SQLite pela CLI, medir uso de RAM e aprovar `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` e `cargo test`.
+
+---
+
+## 8. Decisões do desktop
+
+Planejamento aprovado em 29/12/2026 para as [etapas 2.2 a 2.10](ROADMAP.md#plano-aprovado-após-a-21). Os comportamentos abaixo descrevem o produto desejado. Em `92adced`, por exemplo, um clique ainda toca, a janela requer 980 pontos de largura e o desktop não restaura sua própria sessão.
+
+### Reprodução e fila
+
+- **D01 · Seek.** Espaço alterna Play/Pause. ← e → deslocam 5 s, ou 15 s com Shift. A roda usa os mesmos intervalos. Torná-los configuráveis fica para depois.
+- **D02 · Troca de faixa.** Ctrl + ←/→ aciona Anterior/Próxima. Até 3 s inclusive, Anterior volta se houver histórico. Depois de 3 s, reinicia a atual.
+- **D03 · Roda e foco.** Seek só sobre progresso e tempos. Volume em passos de 5% só sobre ícone e barra de volume. Listas e painéis mantêm a rolagem. Texto, diálogos, menus e controles focados têm prioridade.
+- **D04 · Linhas.** Clique simples seleciona. Duplo clique válido na mesma ocorrência ou Enter na seleção reproduz. Links de artista e álbum navegam com realce ao passar o ponteiro. Na coluna antes da capa, o número dá lugar ao indicador de reprodução ou pausa na ocorrência atual. Ao passar sobre a linha, mostrar Play ou Pause conforme o estado. A seleção tem fundo próprio e a faixa atual usa âmbar.
+- **D05 · Contexto.** Tocar um resultado inicia a sequência completa da busca na ordem exibida, a partir da ocorrência escolhida. Limpar a busca, navegar ou reordenar a tela preserva a fila. O mesmo princípio vale para coleções.
+- **D06 · Tocar a seguir.** Consumir inserções em ordem de inclusão (FIFO), antes de retomar o contexto. Adicionar ao fim coloca a música depois da sequência restante. Nenhuma das ações interrompe a atual.
+- **D07 · Repetição.** Alternar desligada, contexto e faixa. Mostrar ícone neutro, âmbar com ponto ou âmbar com 1, com descrição acessível. Desligada encerra ao fim. Contexto reinicia a origem sem reinserir adições manuais consumidas. Faixa repete no avanço automático e permite Próxima manual.
+- **D08 · Shuffle.** Preservar atual, histórico e prioridade manual. Embaralhar as ocorrências pendentes uma vez por ciclo, independentemente da repetição. Anterior percorre o histórico real. Desligar recupera a ordem das pendentes sem alterar a playlist.
+
+### Layout e continuidade
+
+- **D09 · Vertical.** Em 768 × 1336, manter ícones à esquerda, painel direito inicialmente recolhido, expansão sobre o conteúdo e barra inferior adaptada. Reposicionar o painel acima do transporte será uma opção futura.
+- **D10 · Painéis.** Abrir ou recolher pelos botões sempre acessíveis. Sem fixação, fechar com clique externo, Esc, botão do painel ou abertura da outra lateral. Usar o transporte não fecha o painel. Fixar mantém aberto e reserva espaço próprio quando couber.
+- **D11 · Preferências.** Memorizar larguras, expansão, fixação, modo do painel, colunas e densidade por categoria ampla, intermediária e estreita. Restaurar ao mudar de largura, inclusive entre monitores. Oferecer Restaurar layout padrão.
+- **D12 · Retomada.** Abrir na Home com a sessão interrompida em pausa, restaurando ocorrência, posição, fila, histórico, volume, shuffle e repetição. Play ou Espaço retoma. Início automático configurável fica para depois.
+- **D13 · Clientes.** CLI e desktop compartilham catálogo, playlists, avaliações e estatísticas, mantendo sessões independentes. Transferência explícita, inclusive para Android, fica para depois.
+
+### Coleções e navegação
+
+- **D14 · Favoritas.** Coleção especial com identidade própria, lateral e Home, independente da nota. Incluir ou retirar pelo ⊕ ou menu. Uma entrada por música, com data de inclusão para ordenar.
+- **D15 · Duplicatas.** Em playlists comuns, confirmar antes de repetir. Em lote, oferecer somente novas, todas ou cancelar. Preservar posição e data de cada ocorrência. Política configurável fica para depois.
+- **D16 · Ordenação.** Memorizar a última visão de cada playlist sem sobrescrever a ordem personalizada. Arrastar só na ordem personalizada. Cabeçalhos indicam e invertem o sentido. O seletor inclui critérios de colunas ocultas. Vale D05 para a fila.
+- **D17 · Pastas.** Árvore na lateral e caminho navegável no topo. Incluir subpastas por padrão e lembrar a escolha. Consultar o índice local. Oferecer reprodução, Tocar a seguir, inclusão na fila, criação de playlist e fixação na Home.
+- **D18 · Atalhos da Home.** Oito inicialmente, com Favoritas fixada e removível dos atalhos. Permitir fixar, desafixar e arrastar playlists, pastas, artistas e álbuns. Completar com coleções reproduzidas recentemente sem duplicatas. Preservar ordem ao adaptar a grade. Quantidade configurável no futuro.
+- **D19 · Home.** Começar com filtros Tudo, Playlists, Álbuns, Artistas e Pastas e a grade de atalhos. Depois, apresentar nesta ordem Continue de onde parou, Ouvidos recentemente, Suas playlists, Álbuns adicionados recentemente, Mais reproduzidas, Artistas mais ouvidos e Mais bem avaliadas. Ocultar seções vazias. Cards abrem a coleção e oferecem Play no hover. Mostrar tudo abre uma página dedicada. Personalização das seções fica para depois.
+- **D20 · Estatísticas.** Manter a contagem ao iniciar a faixa. Futuramente, considerar escuta qualificada quando o tempo efetivamente ouvido atingir 30 s ou metade da duração da faixa, o que ocorrer primeiro, sem contar saltos. Histórico cronológico detalhado também é futuro.
+
+### Personalização e sistema
+
+- **D21 · Densidade.** Padrão confortável com linhas de 48–56 pontos. Modo compacto com 32–38 pontos e miniaturas menores. Memorizar por categoria de largura.
+- **D22 · Busca.** Ctrl + K pesquisa músicas, artistas, álbuns e playlists na biblioteca. Ctrl + F filtra apenas a coleção aberta, preservando o contexto de navegação.
+- **D23 · Colunas.** Mostrar, ocultar, reordenar, redimensionar e restaurar padrões por tela e largura. Disponibilizar progressivamente ano, gênero, formato, bitrate, frequência de amostragem, contagem e última reprodução.
+- **D24 · Seleção múltipla.** Clique substitui a seleção, Ctrl alterna itens, Shift seleciona intervalo, Ctrl + A abrange a visão inteira. Esc limpa quando não houver ação prioritária. Botão direito dentro do grupo preserva a seleção. Em lote, criar ou alimentar playlists, enfileirar, avaliar ou remover ocorrências da playlist.
+- **D25 · Atualização.** Abrir o catálogo existente imediatamente. Atualizar em segundo plano ao iniciar e com F5, preservando navegação e áudio. Scan incompleto protege a raiz. Nunca executar prune automático. Monitoramento contínuo permanece na Fase 3.
+- **D26 · Janela.** Minimizar normalmente. Por padrão, fechar tocando recolhe para a bandeja e mantém o áudio. Fechar pausado ou parado e Sair salvam a sessão e encerram. Reabrir ativa a janela existente. Permitir configurar e garantir saída acessível sem bandeja.
+- **D27 · Identidade.** Grafite e âmbar, tipografia legível, ícones lineares, cantos discretos e capas em destaque. Transições de 140–200 ms com redução de movimento, sem animação decorativa contínua. Temas e cores configuráveis ficam para depois.
+
+## 9. Contratos técnicos do desktop
+
+### Interface e navegação · 2.2, 2.4 e 2.9
+
+Despachar cada evento uma vez, com a janela ativa. Respeitar edição de texto, menus, modais, botões, sliders e navegação da lista antes de aplicar atalhos do player. ↑/↓ navegam na lista. Agrupar deltas de touchpad, limitar o seek à faixa e manter a pausa. Usar o reconhecimento de duplo clique do egui e conferir a ocorrência. Separar as áreas da linha, dos links, do Play e das estrelas para impedir ações em cascata.
+
+Manter Home, Músicas, Artistas, Álbuns, Playlists e Pastas acessíveis pela lateral. Voltar e avançar por botões ou Alt + ←/→ restaura página, entidade, consulta, filtro, ordem, seleção e âncora de rolagem com deslocamento. Guardar referências, descartando páginas e texturas antigas. Separar o histórico de navegação do histórico do player.
+
+**Parâmetros iniciais a validar em pontos lógicos.** Há três perfis persistidos. As subdivisões abaixo ajustam o desenho à largura útil sem gravar recolhimentos automáticos sobre escolhas manuais.
+
+| Perfil | Largura proposta | Composição |
+|---|---|---|
+| Amplo | ≥ 1280 | Duas laterais e tabela completa conforme espaço. |
+| Intermediário | 900–1279 | A partir de 1080, esquerda completa se couber. Abaixo, ícones. Recolher a direita antes de comprometer o centro. |
+| Estreito | 480–899 | Ícones e sobreposição em 768. Abaixo de 680, gaveta se necessário. Agrupar título e artista, manter duração e distribuir transporte em duas ou três linhas. |
+
+Separar preferências locais do desktop do catálogo compartilhado. Validar a largura mínima com escala de 150% no monitor vertical. Redimensionar acompanhando o ponteiro e solicitar repaints só durante transições, interação, atualização de dados ou progresso ativo.
+
+### Fila e sessões · 2.3 e 2.7
+
+O core controla a sequência pelo `PlayerController`. A interface solicita comandos e páginas da fila ativa. A 2.1 captura consulta e índice e carrega até 128 resumos por página. O booleano de shuffle existente não embaralha a fila. A fila salva pela CLI não representa a fila ativa do desktop.
+
+- Separar a origem ordenada, suas ocorrências estáveis, o cursor, as inserções manuais e o histórico real. Revalidar caminhos por ID antes de abrir. Um novo scan ou uma edição da origem não deve trocar a próxima música por uma vizinha. Descartar respostas de sessões antigas.
+- Avaliar uma sequência de IDs e posições em SQLite, preparada fora da UI, com páginas limitadas de metadados. Medir início da primeira faixa, custo de preparação, escrita e memória antes de fechar a estrutura física. Para shuffle, avaliar semente por sessão e ordem de ocorrências em disco. Evitar repetir a mesma música na fronteira de ciclos quando houver alternativa.
+- Exemplo de D06 com B tocando em A → B → C. Pedir X e depois Y a seguir e Z ao fim resulta em B → X → Y → C → Z. Em repetição de contexto, o ciclo seguinte começa em A. Voltar e avançar percorre o histórico sem novo sorteio.
+- Revalidar ausências antes de marcar `is_missing`. Distinguir arquivo ausente, erro de acesso, raiz desconectada, falha de decoder e falha de saída. Limitar tentativas às ocorrências candidatas, inclusive com repetição.
+- Botão de fila imediatamente à esquerda do volume. Alternar entre informações e fila, destacando atual, próximas manuais e contexto. Em sobreposição, devolver a área central ao fechar. O menu compartilhado da linha e do título inferior age sobre a ocorrência clicada ou grupo selecionado. Acrescentar ações de playlist, artista, álbum, pasta e avaliação conforme as etapas.
+- Preservar `playback_queue` e o estado singleton legado da CLI. Planejar persistência independente do desktop por migração nova. Confirmar a troca de sessão somente após abertura bem-sucedida e salvar fila e estado de forma consistente. Gravar em transições, periodicamente e ao sair, sem acompanhar cada repaint. Restaurar a posição salva sem emitir nova reprodução até o comando do usuário.
+
+### Biblioteca, playlists e avaliações · 2.4 a 2.6
+
+Estender `LibraryService` por operações tipadas, preservando funções por nome da CLI. Expor páginas, contagens e detalhes por ID de artista, álbum e playlist, álbuns e faixas de um artista, faixas por álbum, raízes e subpastas. Retornar IDs navegáveis, referências de capa e dados necessários à visão sem consultar detalhes por linha. Distinguir artista principal, artista do álbum e créditos. Apresentar discografia e participações, agrupar álbum por disco e faixa.
+
+| Dado | Contrato planejado |
+|---|---|
+| Playlist | Criar vazia no + lateral ou criar com faixa em uma transação. Menu contextual e ⊕ à direita do título inferior compartilham seletor com pesquisa. Listar na lateral e editar nome e descrição por ID. |
+| Ocorrência | A chave atual combina playlist e posição. Introduzir ID estável em nova migração. Manter posição única por playlist e expor `playlist_tracks.added_at` existente em segundos Unix, com data e hora locais somente na playlist. Mover preserva identidade e data. |
+| Capa | Planejar referência opcional a `artwork`. Deduplicar por BLAKE3 em disco. Sem imagem própria, usar até quatro capas distintas da ordem personalizada, mosaico 2 × 2 quando possível, capa representativa ou ícone. Invalidar sob demanda. |
+| Avaliação | Reutilizar `tracks.rating` e `Option<u8>`. Validar novas notas inteiras de 0 a 100 em passos de 10. Assim, 2,5 → 50, 3,5 → 70 e 4,5 → 90. Zero é nota explícita. Remover grava `NULL`. Editar na coluna opcional, painel e menu. Preservar valores legados. |
+| Favoritas | Persistir vínculo único por faixa e data, separado de rating e das duplicatas das playlists comuns. |
+| Seleção | Representar a visão selecionada com exceções e processar lotes transacionais sem carregar todas as faixas na UI. |
+
+Ordenar no SQLite antes de paginar, com critérios permitidos e consultas parametrizadas. Desempatar por ID da faixa ou ocorrência e deixar notas ausentes por último em ambas as direções. Oferecer ordem personalizada, inclusão recente ou antiga, título, artista, álbum, duração e avaliação. Conforme o contexto, incluir ano, contagem, última reprodução, disco/faixa, inclusão na biblioteca ou relevância FTS5. No arraste, indicar destino, rolar nas bordas, aceitar Esc e atualizar o intervalo afetado em transação. Fora da ordem personalizada, oferecer retorno explícito a ela.
+
+### Home e desempenho · 2.8 a 2.10
+
+Consultar por seção, com limite e paginação em Mostrar tudo. Usar `last_played_at` para últimas faixas distintas, `play_count` para faixas e agregação por artista, `playlists.updated_at` para playlists, inclusão das faixas para álbuns recentes e `rating` para avaliadas. Persistir fixados e recência de coleções separadamente das estatísticas por faixa. Só mostrar continuidade com sessão interrompida válida. Na biblioteca vazia, destacar Importar pasta.
+
+A partir da referência visual, usar filtros compactos, grade de até quatro atalhos por linha e fileiras horizontais com capa, título e informação secundária. Adaptar quantidades à área central. Carregar apenas o trecho visível e pequena margem. A 2.1 mantém 256 linhas, 96 miniaturas de 72 px e duas capas de 512 px. Avaliar um cache intermediário de 32 imagens de 192 px para evitar recarga constante. São 4,5 MiB adicionais de pixels RGBA, além de cópias e recursos do driver. Medir antes de fixar os limites.
+
+Manter threads e canais padrão, virtualização e descarte de resultados obsoletos. Executar SQLite, scanner, leitura e redução de imagens fora da interface e da decodificação. O callback CPAL continua restrito ao ring buffer e atômicos, sem alocação, locks ou I/O. Toda mudança de schema exige nova migração numerada após 0003 e testes com dados existentes. Validar índices com planos de consulta e custo de escrita. Bandeja, MPRIS e SMTC pertencem ao desktop e usam os mesmos comandos do player.

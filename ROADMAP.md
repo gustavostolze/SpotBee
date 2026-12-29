@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — Fase 2.1 estabilizada na árvore local após `d0adb74`. A janela foi exercitada no Linux e o binário Windows x64 foi compilado no Linux. A execução no Windows e a avaliação auditiva continuam pendentes. As etapas 2.2 a 2.5 permanecem em aberto.
+**Marco atual** — 2.2.1 concluída após a estabilização da 2.1 em `92adced`. A próxima entrega é a **2.2.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -135,7 +135,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 ---
 
-### Fase 2 — UI Desktop Mínima (Linux e Windows)
+### Fase 2 — Desktop (Linux e Windows)
 
 **PoCs encerradas.** Usar egui com eframe no Linux e no Windows. As [provas de conceito](pocs/desktop/README.md) ficaram visualmente próximas. No Linux, egui consumiu menos CPU na rolagem e menos memória residente. Falta validar o Windows. A versão mínima de Rust foi definida por crate.
 
@@ -193,27 +193,152 @@ O RSS após carregar a capa ficou próximo de 130 MiB nos dois casos. Após avan
 
 Passaram formatação, Clippy, build release e 43 testes no Linux. Os 43 passaram também no Rust 1.95.0 e os 35 do core e da CLI no 1.89.0. O desktop foi recompilado para Windows x64 GNU com 1.95.0. Faltam execução nativa no Windows, escuta e medições em uso representativo.
 
-#### 2.2 — Controles completos, fila dinâmica e menu de contexto
+#### Plano aprovado após a 2.1
 
-- [ ] Exibir a fila ativa, integrar os modos de repetição e manter a fila ao mudar a busca.
-- [ ] Abrir o menu da faixa com o botão direito. Oferecer **Reproduzir agora**, **Tocar a seguir** e **Adicionar ao fim da fila**. Inserir após a faixa atual ou ao fim sem interromper a reprodução nem perder as demais faixas.
-- [ ] Pular automaticamente arquivos ausentes, marcar `is_missing` e encerrar a reprodução se não houver próxima faixa disponível.
+A numeração anterior de 2.2 a 2.5 foi substituída. Atalhos e layout vêm primeiro para que as novas telas já funcionem no monitor vertical. A fila estável antecede a edição de playlists e o shuffle. A Home usa as consultas, estatísticas e sessões entregues nas etapas anteriores.
 
-#### 2.3 — Playlists e reordenação por arrastar e soltar
+Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-do-desktop). Cada caixa representa uma entrega testável. A [especificação técnica](SPEC.md#9-contratos-técnicos-do-desktop) distingue o que já existe das extensões planejadas.
 
-- [ ] Criar playlists e incluir **Adicionar à playlist** no menu. Persistir a ordem após reabrir o app e permitir mover uma ocorrência de uma música repetida sem afetar as demais.
-- [ ] Arrastar e soltar faixas em playlists e na fila. Reordenar a fila sem alterar a playlist de origem, interromper a reprodução ou perder a posição.
+| Etapa | Prioridade | Depende de | Decisões |
+|---|---|---|---|
+| 2.2 · Interação, atalhos e responsividade | Muito alta | 2.1 | 01–04, 09–10, 27 |
+| 2.3 · Fila dinâmica e repetição | Muito alta | 2.2 | 05–07, 10 |
+| 2.4 · Navegação da biblioteca | Alta | 2.2 e 2.3 | 04–05, 17, 22 |
+| 2.5 · Playlists e ocorrências | Alta | 2.3 e 2.4 | 14–15, 17 |
+| 2.6 · Avaliações, ordenação e reordenação | Alta | 2.3 e 2.5 | 04–05, 14, 16 |
+| 2.7 · Shuffle e continuidade da sessão | Alta | 2.3 e 2.6 | 06–08, 12–13 |
+| 2.8 · Home | Alta | 2.4 a 2.7 | 12, 14, 18–20, 22, 27 |
+| 2.9 · Personalização e refinamento | Média | 2.2 a 2.8 | 09–11, 15–16, 21, 23–24, 27 |
+| 2.10 · Integração e estabilização | Obrigatória | 2.2 a 2.9 | 12–13, 25–27 |
 
-#### 2.4 — Personalização, atalhos e usabilidade
+<details>
+<summary>Índice das 27 decisões aprovadas</summary>
 
-- [ ] Permitir ajustar painéis e colunas e restaurar as preferências na próxima sessão.
-- [ ] Integrar atalhos de navegação e reprodução respeitando o foco dos campos de texto. Revisar legibilidade, seleção e feedback de arraste.
+| Reprodução e layout | Painéis, sessões e coleções | Home, preferências e sistema |
+|---|---|---|
+| D01 · Seek | D10 · Painéis | D19 · Home |
+| D02 · Troca de faixa | D11 · Preferências | D20 · Estatísticas |
+| D03 · Roda e foco | D12 · Retomada | D21 · Densidade |
+| D04 · Linhas | D13 · Clientes | D22 · Busca |
+| D05 · Contexto | D14 · Favoritas | D23 · Colunas |
+| D06 · Tocar a seguir | D15 · Duplicatas | D24 · Seleção múltipla |
+| D07 · Repetição | D16 · Ordenação | D25 · Atualização |
+| D08 · Shuffle | D17 · Pastas | D26 · Janela |
+| D09 · Vertical | D18 · Atalhos da Home | D27 · Identidade |
 
-#### 2.5 — Integração, otimização e estabilização
+</details>
 
-- [ ] Integrar bandeja do sistema e controles de mídia via MPRIS no Linux e SMTC no Windows.
-- [ ] Atualizar a biblioteca incrementalmente em segundo plano ao abrir e com F5, aproveitando WAL e a comparação de data e tamanho.
-- [ ] Validar Linux e Windows com bibliotecas representativas. Medir inicialização, CPU, memória da fila ativa e das capas, rolagem e escala de tela. Verificar o áudio após reposicionamento em MP3 e cobrir regressões.
+**Verificação por entrega.** Manter os testes de regressão da 2.1 e executar `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` e `cargo test --workspace`. Validar core e CLI em Rust 1.89 e workspace em 1.95. Usar SQLite em memória e amostras isoladas para o scanner. Medir cada custo novo no momento da entrega, no mesmo ambiente e com a mesma carga da referência. Os resultados da PoC e da 2.1 têm cenários distintos.
+
+#### 2.2 — Interação, atalhos e responsividade
+
+- [x] **2.2.1** Integrar teclado, foco e roda do mouse aos controles existentes.
+- [ ] **2.2.2** Separar seleção, duplo clique, Play individual, links e indicadores de estado.
+- [ ] **2.2.3** Adaptar colunas, altura da barra inferior e limites da janela à área útil.
+- [ ] **2.2.4** Permitir abrir, recolher, redimensionar e fixar painéis com animações leves.
+
+**Aceite.** O player não intercepta a digitação, a navegação nem a rolagem da lista. Um clique seleciona e um duplo clique válido toca uma vez. Em 768 × 1336, todos os controles continuam acessíveis.
+
+**Riscos e testes.** Simular foco, menus, cliques rápidos em linhas distintas, mouse e touchpad. Ouvir seeks em MP3, testar pausa e limites da faixa. Medir repaints após as transições.
+
+**2.2.1 concluída em 29/12/2026 · D01–D03**
+
+- Espaço usa a ação do botão principal. ←/→ deslocam 5 s ou 15 s com Shift. Ctrl + ←/→ usa Anterior/Próxima e Ctrl + ↑/↓ ajusta o volume em 5 pontos percentuais. Tab e Shift + Tab mostram o foco em âmbar. A busca e os controles focados têm prioridade.
+- A roda atua sobre a barra de progresso e os dois tempos ou sobre o ícone e a barra de volume. O desktop agrupa deltas de alta resolução. O core limita o seek relativo ao último milissegundo válido, evitando erro de fim de arquivo em FLAC e saltos repetidos para o último pacote.
+- Passaram formatação, Clippy, 54 testes no Linux, release Linux e compilação cruzada Windows x64. No Xvfb, foram verificados foco, busca, seletor de pastas, rolagem, arraste, pausa e retomada com catálogo temporário.
+- O usuário confirmou os atalhos, o Tab após o ajuste visual, os saltos em MP3, FLAC e WAV e a transição automática. O aviso `invalid main_data_begin` do Symphonia ocorreu nos mesmos cinco saltos em MP3 que na versão `92adced`, sem falha auditiva relatada. O touchpad foi simulado.
+
+#### 2.3 — Fila dinâmica e repetição
+
+- [ ] **2.3.1** Estabilizar o contexto e paginar as ocorrências da fila ativa no core.
+- [ ] **2.3.2** Expor a fila ao painel direito e integrar os três modos de repetição.
+- [ ] **2.3.3** Abrir o menu na linha e no título inferior com Reproduzir agora, Tocar a seguir e Adicionar ao fim da fila.
+- [ ] **2.3.4** Permitir remoção da fila, pular arquivos ausentes e tratar erros de abertura.
+
+**Aceite.** Inserções preservam posição e demais itens. A seguir respeita FIFO. Mudar a busca ou navegar mantém a sequência. Sem repetição, o fim libera a saída. Sem candidatas disponíveis, o player para mesmo em repetição.
+
+**Riscos e testes.** Testar 100 mil ocorrências, mudança de página, renomeação e scan externo, ausência confirmada versus falta de permissão, parada com leitura pendente e respostas antigas.
+
+#### 2.4 — Navegação da biblioteca
+
+- [ ] **2.4.1** Criar navegação com histórico, voltar e avançar, seleção e rolagem por página.
+- [ ] **2.4.2** Paginar artistas, detalhes, músicas e álbuns por artista.
+- [ ] **2.4.3** Paginar álbuns e faixas por disco e número. Ativar os links correspondentes na tabela.
+- [ ] **2.4.4** Navegar por pastas indexadas e separar busca global de filtro local.
+
+**Aceite.** Voltar de um álbum restaura filtro, ordem, seleção e posição do artista. Links nunca disparam reprodução. Alternar subpastas muda a visão sem novo scan.
+
+**Riscos e testes.** Cobrir coletâneas, nomes iguais, tags ausentes, vários discos e raízes. Medir consultas por página para detectar consultas por linha e crescimento do histórico.
+
+#### 2.5 — Playlists e ocorrências
+
+- [ ] **2.5.1** Dar identidade estável às ocorrências e consultar playlists por ID com paginação e data de inclusão.
+- [ ] **2.5.2** Listar na lateral, criar vazia ou com faixa, adicionar pelo menu e pelo ⊕. Integrar Favoritas.
+- [ ] **2.5.3** Exibir página de playlist e remover uma ocorrência específica. Integrar a busca e a criação a partir de pasta.
+- [ ] **2.5.4** Editar título, descrição e capa, com opção de restaurar o mosaico.
+
+**Aceite.** Reabrir preserva nomes, datas e repetições. Uma remoção não afeta outras ocorrências. Favoritas não duplica. A CLI continua lendo as playlists existentes.
+
+**Riscos e testes.** Migrar uma base da versão 0003, testar rollback de criação com faixa, nomes ambíguos, inclusões no mesmo segundo, renomeação e capas inválidas ou compartilhadas.
+
+#### 2.6 — Avaliações, ordenação e reordenação
+
+- [ ] **2.6.1** Editar e remover notas de 0 a 5 em passos de meia estrela.
+- [ ] **2.6.2** Ordenar por contexto, inverter direção e memorizar a visão por playlist.
+- [ ] **2.6.3** Arrastar ocorrências na ordem personalizada e persistir a nova posição.
+- [ ] **2.6.4** Reordenar a fila ativa sem alterar a playlist de origem.
+
+**Aceite.** Distinguir zero de ausência de nota. A classificação temporária não regrava posições. Mover uma duplicata mantém sua data. Mover itens na fila não interrompe o áudio nem perde o progresso.
+
+**Riscos e testes.** Testar empates, nulos, fronteiras de página, arraste com rolagem automática, cancelamento, rollback e custo de mover itens entre extremos de playlists grandes.
+
+#### 2.7 — Shuffle e continuidade da sessão
+
+- [ ] **2.7.1** Embaralhar ocorrências pendentes e manter histórico de reprodução.
+- [ ] **2.7.2** Conciliar shuffle, repetição, Anterior, reordenação e inserções manuais.
+- [ ] **2.7.3** Salvar e restaurar a sessão pausada do desktop isoladamente da CLI.
+
+**Aceite.** Cada ocorrência elegível toca uma vez por ciclo sem repetição de faixa. Desativar shuffle recupera a ordem restante. Reabrir restaura posição, sequência, histórico, volume e modos sem iniciar áudio.
+
+**Riscos e testes.** Usar sementes fixas, filas vazias, unitárias e com duplicatas, seis combinações dos modos e falhas ao abrir ou gravar. Verificar a sessão da CLI e medir tempo e memória com 100 mil itens.
+
+#### 2.8 — Home
+
+- [ ] **2.8.1** Criar consultas limitadas por seção e cache intermediário para cards.
+- [ ] **2.8.2** Abrir na Home com filtros, atalhos híbridos e seções recentes.
+- [ ] **2.8.3** Integrar continuidade, estatísticas e avaliações conforme os dados disponíveis.
+- [ ] **2.8.4** Adaptar grades e seções, implementar Mostrar tudo e orientar a primeira importação.
+
+**Aceite.** A Home abre sem reprodução automática. Fixados não se repetem nos espaços automáticos. Seções vazias somem. Mostrar tudo abre a coleção paginada e Voltar restaura a posição.
+
+**Riscos e testes.** Comparar abertura a frio e com cache aquecido, biblioteca vazia e grande, imagens ausentes e JPEGs grandes. Verificar que cards visíveis não entram em ciclo de descarte e recarga.
+
+#### 2.9 — Personalização e refinamento
+
+- [ ] **2.9.1** Persistir preferências por categoria de largura e restaurar padrões.
+- [ ] **2.9.2** Configurar colunas, larguras, ordem e densidade por tela.
+- [ ] **2.9.3** Adicionar seleção múltipla e operações em lote com tratamento de duplicatas.
+- [ ] **2.9.4** Revisar atalhos, acessibilidade, legibilidade, redução de movimento e feedback de arraste.
+
+**Aceite.** Ao voltar à janela ampla, recuperar as escolhas desse perfil. Selecionar toda a visão sem materializar a biblioteca. Operações em lote respeitam as opções de duplicatas.
+
+**Riscos e testes.** Alternar monitores, escalas de 100%, 125%, 150% e 200%, fontes e configurações inválidas. Testar seleção entre páginas e uso apenas pelo teclado.
+
+#### 2.10 — Integração e estabilização
+
+- [ ] **2.10.1** Atualizar incrementalmente em segundo plano ao abrir e com F5.
+- [ ] **2.10.2** Integrar bandeja, instância ativa, fechamento configurável e saída explícita.
+- [ ] **2.10.3** Integrar MPRIS no Linux.
+- [ ] **2.10.4** Integrar SMTC no Windows.
+- [ ] **2.10.5** Validar áudio, compatibilidade, escalas e desempenho em ambos os sistemas.
+
+**Aceite.** Controles do sistema refletem o mesmo player. Varredura incompleta protege o catálogo. Fechar nunca deixa a aplicação inacessível. Validar execução nativa em Linux e Windows.
+
+**Riscos e testes.** Exercitar scan concorrente, desligamento, ausência de bandeja e dispositivos de áudio. Ouvir os formatos suportados e o seek em MP3. Registrar inicialização, CPU, memória de fila e capas, rolagem e uso prolongado em bibliotecas representativas.
+
+#### Ideias futuras sem etapa definida
+
+Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, geração inteligente de playlists e continuação automática opcional. Na Fase 2, a reprodução termina ao esgotar a fila com repetição desligada. A retomada ao abrir é uma preferência futura distinta da continuação ao fim da fila.
 
 ---
 
@@ -242,4 +367,4 @@ Passaram formatação, Clippy, build release e 43 testes no Linux. Os 43 passara
 
 ## 5. Como Retomar em um Novo Chat
 
-**Ponto de retomada — Fase 2.1 estabilizada localmente.** Conferir a árvore local e os commits a partir de `d0adb74`. Ler AGENTS.md, ROADMAP.md e SPEC.md. A próxima etapa prevista é a 2.2, ainda não iniciada. Manter a paginação e a separação das fachadas ao evoluir a fila.
+**Próximo passo previsto · 2.2.2.** Conferir `git status` e o histórico recente. Ler AGENTS.md, ROADMAP.md e SPEC.md, principalmente D04 e a seção 9. Hoje um clique na linha ainda toca. Separar seleção e reprodução, preservar a numeração e mostrar Play ou Pause ao passar o mouse. Testar cliques rápidos em linhas distintas e preservar o foco e os atalhos da 2.2.1.

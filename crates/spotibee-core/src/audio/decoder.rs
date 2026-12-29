@@ -244,7 +244,7 @@ fn compute_duration_ms(params: &symphonia::core::codecs::CodecParameters, fallba
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(super) mod tests {
     use std::f32::consts::PI;
     use std::fs;
 
@@ -252,7 +252,7 @@ mod tests {
 
     use super::*;
 
-    fn write_wav(path: &Path, sample_rate: u32, duration_secs: f32) {
+    pub(in crate::audio) fn write_wav(path: &Path, sample_rate: u32, duration_secs: f32) {
         let channels: u16 = 2;
         let bits: u16 = 16;
         let frames = (sample_rate as f32 * duration_secs) as u32;

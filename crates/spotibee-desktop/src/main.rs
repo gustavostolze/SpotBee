@@ -54,6 +54,7 @@ fn main() -> eframe::Result {
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
                 player: Player::new(cc.egui_ctx.clone())?,
                 import: Import::default(),
+                wheel: ui::Wheel::default(),
                 config,
             }))
         }),
@@ -66,9 +67,15 @@ struct App {
     artwork: Artwork,
     player: Player,
     import: Import,
+    wheel: ui::Wheel,
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.wheel
+            .capture(ctx, input, self.import.choosing_folder());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if self.import.poll() {
             self.artwork.retry_failures();
