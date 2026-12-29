@@ -1,7 +1,7 @@
-use super::{PlaybackQueue, next_index, previous_index};
+use super::{PlaybackQueue, next_index};
 use crate::db::{Database, library_repo};
 use crate::{Occurrence, RepeatMode, Result, SpotibeeError};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 /// Uma conexão privada do leitor conserva a sequência sem manter uma
 /// transação de leitura aberta no catálogo durante a reprodução.
@@ -102,6 +102,12 @@ impl ActiveQueue {
     pub fn shuffle(&mut self, seed: Option<i64>) -> Result<PlaybackQueue> {
         if self.seed.is_some() != seed.is_some() {
             let tx = self.db.conn().unchecked_transaction()?;
+            if seed.is_some() {
+                tx.execute(
+                    "UPDATE active SET original=coalesce(original,position) WHERE manual=0",
+                    [],
+                )?;
+            }
             Self::permute(&tx, self.index + 1, seed)?;
             tx.commit()?;
             self.seed = seed;
@@ -230,6 +236,12 @@ impl ActiveQueue {
             tx.execute("UPDATE active SET position=CASE WHEN id=?1 THEN ?2 ELSE -position-1+?3 END WHERE position<0",
                 params![id,to,if from<to {-1} else {1}])?;
         }
+        if self.seed.is_none() {
+            tx.execute(
+                "UPDATE active SET original=NULL WHERE original IS NOT NULL",
+                [],
+            )?;
+        }
         let index = position(current)?;
         tx.commit()?;
         self.index = index;
@@ -293,6 +305,9 @@ impl ActiveQueue {
             ELSE -position-1 END",
             params![self.len, position, n],
         )?;
+        if next {
+            tx.execute("DELETE FROM trail WHERE seq>?1", [self.history])?;
+        }
         tx.commit()?;
         self.len += n;
         self.current()
@@ -326,32 +341,79 @@ impl ActiveQueue {
         if inserted != 1 {
             return Err(SpotibeeError::NotFound(format!("faixa {id}")));
         }
+        if next {
+            tx.execute("DELETE FROM trail WHERE seq>?1", [self.history])?;
+        }
         tx.commit()?;
         self.len += 1;
         self.current()
     }
 
+    fn follow_history(&mut self, forward: bool) -> Result<bool> {
+        let sql = if forward {
+            "SELECT seq,position FROM trail JOIN active ON active.id=occurrence WHERE seq>?1 ORDER BY seq LIMIT 1"
+        } else {
+            "SELECT seq,position FROM trail JOIN active ON active.id=occurrence WHERE seq<?1 ORDER BY seq DESC LIMIT 1"
+        };
+        let entry = self
+            .db
+            .conn()
+            .query_row(sql, [self.history], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((seq, index)) = entry {
+            self.history = seq;
+            self.index = index;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn next(&mut self, mode: RepeatMode, manual: bool) -> Result<bool> {
+        if (manual || mode != RepeatMode::One) && self.follow_history(true)? {
+            return Ok(true);
+        }
         let Some(index) = next_index(Some(self.index), self.len, mode, manual) else {
             return Ok(false);
         };
         if mode == RepeatMode::All && index == 0 {
+            let previous = self.track_id()?;
             let tx = self.db.conn_mut().transaction()?;
             let removed = tx.execute("DELETE FROM active WHERE manual!=0", [])?;
-            if removed > 0 {
-                tx.execute("UPDATE active SET position=-position-1", [])?;
-                tx.execute("WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(ORDER BY position DESC)-1 AS pos FROM active)
-                    UPDATE active SET position=ordered.pos FROM ordered WHERE active.id=ordered.id",[])?;
+            let seed = self.seed.map(|s| s.wrapping_add(0x61c8864680b583eb));
+            // Recria o ciclo sem adições consumidas. Se o sorteio repetir a
+            // última música, prioriza outra ocorrência de faixa diferente.
+            tx.execute("UPDATE active SET position=-position-1", [])?;
+            tx.execute("WITH ordered AS MATERIALIZED (
+                SELECT id,row_number() OVER(ORDER BY CASE WHEN ?1 IS NULL THEN coalesce(original,-position-1)
+                  ELSE shuffle_key(id,?1) END,id)-1 AS pos FROM active)
+                UPDATE active SET position=ordered.pos FROM ordered WHERE active.id=ordered.id",[seed])?;
+            if seed.is_some()
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM active WHERE position=0 AND track_id=?1)",
+                    [previous],
+                    |r| r.get::<_, bool>(0),
+                )?
+                && let Some(other) = tx.query_row(
+                    "SELECT min(position) FROM active WHERE track_id!=?1",
+                    [previous],
+                    |r| r.get::<_, Option<usize>>(0),
+                )?
+            {
+                tx.execute("UPDATE active SET position=-1 WHERE position=0", [])?;
+                tx.execute("UPDATE active SET position=0 WHERE position=?1", [other])?;
+                tx.execute("UPDATE active SET position=?1 WHERE position=-1", [other])?;
             }
             tx.commit()?;
+            self.seed = seed;
             self.len -= removed;
         }
         self.index = index;
         Ok(self.len > 0)
     }
 
-    pub fn previous(&mut self, mode: RepeatMode) {
-        self.index = previous_index(self.index, self.len, mode);
+    pub fn previous(&mut self) -> Result<()> {
+        self.follow_history(false)?;
+        Ok(())
     }
 }
 
@@ -489,6 +551,63 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2, 1, 2, 3, 4, 3, 4]
         );
+    }
+
+    #[test]
+    fn seis_modos_preservam_historico_prioridade_e_fronteira() {
+        for seed in [None, Some(7)] {
+            for mode in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
+                let mut q = ActiveQueue::prepare(catalog(6), Some(""), 0, 1).unwrap();
+                q.shuffle(seed).unwrap();
+                q.played(1).unwrap();
+                q.insert(4, true).unwrap();
+                q.insert(5, true).unwrap();
+                q.insert(6, false).unwrap();
+                if mode == RepeatMode::One {
+                    assert!(q.next(mode, false).unwrap());
+                    assert_eq!(q.index, 0);
+                }
+                assert!(q.next(mode, true).unwrap());
+                assert_eq!(q.track_id().unwrap(), 4);
+                let id = q.current().unwrap().active_id.unwrap();
+                q.played(id).unwrap();
+                q.previous().unwrap();
+                assert_eq!(q.track_id().unwrap(), 1);
+                assert!(q.next(mode, true).unwrap());
+                assert_eq!(q.current().unwrap().active_id, Some(id));
+                let mut ids = vec![1, id];
+                for _ in 0..7 {
+                    assert!(q.next(mode, true).unwrap());
+                    let current = q.current().unwrap().active_id.unwrap();
+                    ids.push(current);
+                    q.played(current).unwrap();
+                }
+                ids.sort_unstable();
+                assert_eq!(ids, (1..=9).collect::<Vec<_>>());
+                let last = q.track_id().unwrap();
+                assert_eq!(q.next(mode, true).unwrap(), mode == RepeatMode::All);
+                if mode == RepeatMode::All {
+                    assert_eq!(q.len, 6);
+                    assert_ne!(last, q.track_id().unwrap());
+                    q.played(q.current().unwrap().active_id.unwrap()).unwrap();
+                    q.previous().unwrap();
+                    assert!(q.history < 9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anterior_segue_o_que_tocou_apesar_do_arraste() {
+        let mut q = ActiveQueue::prepare(catalog(5), Some(""), 1, 2).unwrap();
+        q.played(2).unwrap();
+        q.next(RepeatMode::Off, true).unwrap();
+        q.played(3).unwrap();
+        q.move_item(2, 5, true).unwrap();
+        q.previous().unwrap();
+        assert_eq!(q.track_id().unwrap(), 2);
+        assert!(q.next(RepeatMode::Off, true).unwrap());
+        assert_eq!(q.track_id().unwrap(), 3);
     }
 
     #[test]

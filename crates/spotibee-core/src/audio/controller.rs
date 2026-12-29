@@ -315,6 +315,7 @@ impl PlayerController {
     ) -> Result<()> {
         let (requests, input) = mpsc::channel();
         let output = self.cmd_tx.clone();
+        let shuffle = self.snapshot().shuffle;
         let expected = track.id;
         self.read_queue(Box::new(move || {
             let mut source = Database::open(config.db_path()).and_then(|db| match query {
@@ -323,6 +324,12 @@ impl PlayerController {
                 }
                 None => ActiveQueue::capture(db, &crate::Collection::Tracks, None, index, expected),
             });
+            if shuffle
+                && let Ok(queue) = &mut source
+                && let Err(err) = queue.shuffle(Some(crate::db::unix_timestamp_secs()))
+            {
+                source = Err(err);
+            }
             for request in input {
                 let reply = match request {
                     QueueRequest::Played(id) => {
@@ -372,7 +379,7 @@ impl PlayerController {
                                     Step::Next(manual) if !queue.next(mode, manual)? => {
                                         return Ok(None);
                                     }
-                                    Step::Previous => queue.previous(mode),
+                                    Step::Previous => queue.previous()?,
                                     _ => {}
                                 }
                                 queue.candidate().map(Some)

@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.7.1 concluída. A próxima entrega é a **2.7.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.7.2 concluída. A próxima entrega é a **2.7.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -333,7 +333,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 #### 2.7 — Shuffle e continuidade da sessão
 
 - [x] **2.7.1** Embaralhar ocorrências pendentes e manter histórico de reprodução.
-- [ ] **2.7.2** Conciliar shuffle, repetição, Anterior, reordenação e inserções manuais.
+- [x] **2.7.2** Conciliar shuffle, repetição, Anterior, reordenação e inserções manuais.
 - [ ] **2.7.3** Salvar e restaurar a sessão pausada do desktop isoladamente da CLI.
 
 **Aceite.** Cada ocorrência elegível toca uma vez por ciclo sem repetição de faixa. Desativar shuffle recupera a ordem restante. Reabrir restaura posição, sequência, histórico, volume e modos sem iniciar áudio.
@@ -341,6 +341,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **Riscos e testes.** Usar sementes fixas, filas vazias, unitárias e com duplicatas, seis combinações dos modos e falhas ao abrir ou gravar. Verificar a sessão da CLI e medir tempo e memória com 100 mil itens.
 
 **2.7.1 concluída** — Chaves determinísticas via functions do rusqlite evitam materializar IDs em Rust. Testes com semente fixa, duplicatas, fila unitária e prioridades manuais. Em Xvfb, 400 faixas com restauração da ordem em pausa. Release, versões mínimas e compilação cruzada Windows x64 passaram. Formatação, Clippy e 88 testes passaram no Linux.
+
+**2.7.2 concluída** — Seis combinações de shuffle e repetição, prioridade FIFO, descarte das inserções ao reiniciar, identidade após arraste e fronteira sem repetição imediata no shuffle. Xvfb confirmou a sequência sintética 001 → 277 → 001 → 277 sem novo sorteio. Formatação, Clippy e 90 testes passaram no Linux.
 
 #### 2.8 — Home
 
@@ -407,4 +409,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.7.2.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Conciliar shuffle, repetição, Anterior, reordenação e inserções manuais.
+**Próximo passo previsto · 2.7.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Salvar e restaurar a sessão pausada do desktop isoladamente da CLI.
