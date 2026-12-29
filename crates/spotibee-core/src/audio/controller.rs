@@ -28,7 +28,7 @@ enum PlayerCommand {
         result: Result<Option<PlaybackQueue>>,
     },
     Edit(Edit),
-    Edited(Arc<()>, Result<PlaybackQueue>),
+    Edited(Arc<()>, Result<(PlaybackQueue, bool)>),
     Page(usize),
     PageReady(Arc<()>, usize, Result<Vec<Occurrence>>),
     Pause,
@@ -56,6 +56,7 @@ type ReaderJob = Box<dyn FnOnce() + Send>;
 #[derive(Clone, Copy)]
 enum Edit {
     Insert(i64, bool),
+    Remove(i64),
 }
 
 enum QueueRequest {
@@ -69,6 +70,7 @@ struct Navigation {
     session: Arc<()>,
     requests: Sender<QueueRequest>,
     pending: usize,
+    failed: usize,
     staged: bool,
 }
 
@@ -253,6 +255,7 @@ impl PlayerController {
                 session,
                 requests,
                 pending: 0,
+                failed: 0,
                 staged: false,
             }),
             initial_seek_ms: 0,
@@ -303,7 +306,8 @@ impl PlayerController {
                             .as_mut()
                             .map_err(|e| SpotibeeError::Queue(e.to_string()))
                             .and_then(|q| match edit {
-                                Edit::Insert(id, next) => q.insert(id, next),
+                                Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
+                                Edit::Remove(id) => q.remove(id),
                             });
                         PlayerCommand::Edited(session, result)
                     }
@@ -326,7 +330,7 @@ impl PlayerController {
                                     Step::Previous => queue.previous(mode),
                                     _ => {}
                                 }
-                                queue.current().map(Some)
+                                queue.candidate().map(Some)
                             });
                         PlayerCommand::Resolved { session, result }
                     }
@@ -342,10 +346,15 @@ impl PlayerController {
                 session: Arc::new(()),
                 requests,
                 pending: 0,
+                failed: 0,
                 staged,
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    pub fn remove_occurrence(&self, id: i64) -> Result<()> {
+        self.send(PlayerCommand::Edit(Edit::Remove(id)))
     }
 
     pub fn enqueue(&self, id: i64, next: bool) -> Result<()> {
@@ -567,7 +576,13 @@ impl AudioWorker {
                         self.queue = queue;
                         self.open_current_track(0);
                     }
-                    Ok(None) => self.stop_playback(true),
+                    Ok(None) => {
+                        nav.failed = 0;
+                        self.stop_playback(true)
+                    }
+                    Err(err @ (SpotibeeError::NotFound(_) | SpotibeeError::Io(_))) => {
+                        self.skip_failed(err)
+                    }
                     Err(err) => self.change_track(Err(err)),
                 }
             }
@@ -589,10 +604,22 @@ impl AudioWorker {
                     .is_some_and(|nav| Arc::ptr_eq(&nav.session, &session))
                 {
                     match result {
-                        Ok(mut queue) => {
+                        Ok((mut queue, removed)) => {
+                            let had_successor =
+                                self.queue.current_index().is_some_and(|i| i < queue.len());
                             queue.set_repeat_mode(self.queue.repeat_mode());
                             self.queue = queue;
-                            self.sync_ui_state();
+                            if removed {
+                                let playing = self.status == PlaybackStatus::Playing
+                                    && (self.queue.repeat_mode() == RepeatMode::All
+                                        || had_successor);
+                                self.stop_playback(false);
+                                if playing && self.queue.len() > 0 {
+                                    self.navigate(Step::Current);
+                                }
+                            } else {
+                                self.sync_ui_state();
+                            }
                             let _ = self.event_tx.send(PlayerEvent::QueueChanged);
                         }
                         Err(e) => {
@@ -741,6 +768,19 @@ impl AudioWorker {
         }
     }
 
+    fn skip_failed(&mut self, err: SpotibeeError) {
+        let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+        if let Some(nav) = &mut self.navigation {
+            nav.failed += 1;
+            if nav.failed < self.queue.len() {
+                self.navigate(Step::Next(true));
+                return;
+            }
+            nav.failed = 0;
+        }
+        self.stop_playback(false);
+    }
+
     fn open_current_track(&mut self, initial_seek_ms: u64) {
         let Some(track) = self.queue.current().cloned() else {
             self.stop_playback(true);
@@ -750,9 +790,8 @@ impl AudioWorker {
         let mut decoder = match AudioDecoder::open(&track.path, track.duration_ms) {
             Ok(d) => d,
             Err(err) => {
-                warn!(path = %track.path.display(), error = %err, "falha ao abrir faixa");
-                let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
-                self.stop_playback(false);
+                warn!(path=%track.path.display(),error=%err,"falha ao abrir faixa");
+                self.skip_failed(err);
                 return;
             }
         };
@@ -800,6 +839,9 @@ impl AudioWorker {
         self.atomics.set_paused(false);
 
         self.seeked_to_end = false;
+        if let Some(nav) = &mut self.navigation {
+            nav.failed = 0;
+        }
         self.decoder = Some(decoder);
         self.converter = Some(converter);
         self.status = PlaybackStatus::Playing;
@@ -1157,6 +1199,36 @@ mod tests {
         let frames = atomics.played_frames();
         worker.handle_command(PlayerCommand::SeekRelativeMs(5_000));
         assert_eq!(atomics.played_frames(), frames);
+    }
+
+    #[test]
+    fn falhas_esgotam_candidatas_mesmo_em_repeticao() {
+        let mut worker = AudioWorker::new(
+            mpsc::channel().1,
+            mpsc::channel().0,
+            Arc::new(SharedAudioAtomics::new(0.)),
+            Arc::default(),
+        );
+        let (requests, rx) = mpsc::channel();
+        worker.navigation = Some(Navigation {
+            requests,
+            session: Arc::new(()),
+            pending: 0,
+            failed: 0,
+            staged: false,
+        });
+        worker.queue = PlaybackQueue::single(track(1, "a"), 0, 2);
+        worker.queue.set_repeat_mode(RepeatMode::All);
+        worker.skip_failed(SpotibeeError::NotFound("a".into()));
+        let QueueRequest::Resolve(Step::Next(true), _, session) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        worker.handle_command(PlayerCommand::Resolved {
+            session,
+            result: Err(SpotibeeError::NotFound("b".into())),
+        });
+        assert!(rx.try_recv().is_err());
+        assert_eq!(worker.status, PlaybackStatus::Stopped);
     }
 
     #[test]

@@ -76,6 +76,74 @@ impl ActiveQueue {
         Ok(PlaybackQueue::single(track, self.index, self.len))
     }
 
+    pub fn candidate(&self) -> Result<PlaybackQueue> {
+        let item = self.current()?;
+        if let Some(track) = item.current() {
+            match std::fs::metadata(&track.path) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let conn = self.db.conn();
+                    let root:String=conn.query_row("SELECT r.path FROM library_roots r JOIN tracks t ON t.root_id=r.id WHERE t.id=?1",[track.id],|r|r.get(0))?;
+                    if let Err(err) = std::fs::read_dir(&root) {
+                        return Err(SpotibeeError::NotFound(format!(
+                            "raiz indisponível {root} ({err})"
+                        )));
+                    }
+                    // Confirma no diretório pai e protege caminhos alterados por outro scan.
+                    if let Some(parent) = track.path.parent()
+                        && std::fs::read_dir(parent).is_ok()
+                        && std::fs::symlink_metadata(&track.path)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        && track.path.try_exists().is_ok_and(|exists| !exists)
+                    {
+                        conn.execute("UPDATE tracks SET is_missing=1 WHERE id=?1 AND path=?2 AND is_missing=0",params![track.id,track.path.to_string_lossy()])?;
+                    }
+                    return Err(SpotibeeError::NotFound(format!(
+                        "arquivo ausente {}",
+                        track.path.display()
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(item)
+    }
+
+    pub fn remove(&mut self, id: i64) -> Result<(PlaybackQueue, bool)> {
+        let tx = self.db.conn_mut().transaction()?;
+        let position: usize = tx.query_row(
+            "DELETE FROM active WHERE id=?1 RETURNING position",
+            [id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE active SET position=-position WHERE position>?1",
+            [position],
+        )?;
+        tx.execute(
+            "UPDATE active SET position=-position-1 WHERE position<0",
+            [],
+        )?;
+        tx.commit()?;
+        self.len -= 1;
+        let removed = position == self.index;
+        if self.len == 0 {
+            return Ok((PlaybackQueue::default(), true));
+        }
+        if position < self.index || self.index == self.len {
+            self.index -= 1;
+        }
+        let next = self
+            .page(self.index)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| SpotibeeError::Queue("posição removida".into()))?;
+        Ok((
+            PlaybackQueue::single(next.track, self.index, self.len),
+            removed,
+        ))
+    }
+
     pub fn insert(&mut self, id: i64, next: bool) -> Result<PlaybackQueue> {
         let tx = self.db.conn_mut().transaction()?;
         let position = if next {
@@ -211,6 +279,41 @@ mod tests {
             assert_eq!(q.track_id().unwrap(), id);
         }
         assert_eq!(ids(&q), [1, 2, 3]);
+    }
+
+    #[test]
+    fn remove_apenas_ocorrencia_e_reposiciona_cursor() {
+        let mut q = ActiveQueue::prepare(catalog(3), Some(""), 1, 2).unwrap();
+        q.insert(2, true).unwrap();
+        let items = q.page(0).unwrap();
+        assert!(!q.remove(items[0].id).unwrap().1);
+        assert_eq!(q.index, 0);
+        assert!(q.remove(items[1].id).unwrap().1);
+        assert_eq!(q.page(0).unwrap()[0].id, items[2].id);
+        assert!(q.remove(items[1].id).is_err());
+        q.remove(items[2].id).unwrap();
+        assert_eq!(q.remove(items[3].id).unwrap().0.len(), 0);
+    }
+
+    #[test]
+    fn raiz_offline_nao_marca_ausencia() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        let db = catalog(2);
+        let conn = db.conn();
+        conn.execute("UPDATE library_roots SET path=?1", [root.to_string_lossy()])
+            .unwrap();
+        conn.execute(
+            "UPDATE tracks SET path=?1 WHERE id=1",
+            [root.join("x.wav").to_string_lossy()],
+        )
+        .unwrap();
+        let q = ActiveQueue::prepare(db, Some(""), 0, 1).unwrap();
+        assert!(q.candidate().is_err());
+        assert!(!q.page(0).unwrap()[0].track.is_missing);
+        std::fs::create_dir(root).unwrap();
+        assert!(q.candidate().is_err());
+        assert!(q.page(0).unwrap()[0].track.is_missing);
     }
 
     #[test]

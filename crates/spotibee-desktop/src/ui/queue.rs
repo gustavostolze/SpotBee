@@ -56,10 +56,32 @@ impl App {
                         .rect_filled(area, 6., Color32::from_rgb(57, 47, 32));
                 }
                 let y = area.center().y;
+                let remove = rect(w - 47., y - 15., 30., 30.);
+                let r = ui
+                    .interact(
+                        remove,
+                        ui.make_persistent_id(("remove", item.id)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Remover da fila");
+                label(
+                    ui,
+                    w - 37.,
+                    y,
+                    "×",
+                    18.,
+                    if r.hovered() { GOLD } else { MUTED },
+                );
+                focus_outline(ui, &r, remove);
+                if r.clicked()
+                    && let Err(err) = self.player.controller.remove_occurrence(item.id)
+                {
+                    self.player.error = Some(err.to_string());
+                }
                 cell(
                     ui,
                     x + 18.,
-                    w - 20.,
+                    w - 49.,
                     y - 9.,
                     &item.track.title,
                     14.,
@@ -68,7 +90,7 @@ impl App {
                 cell(
                     ui,
                     x + 18.,
-                    w - 20.,
+                    w - 49.,
                     y + 10.,
                     if active {
                         "Atual"
