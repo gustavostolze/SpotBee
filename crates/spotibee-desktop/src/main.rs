@@ -7,6 +7,7 @@ mod import;
 mod player;
 mod playlists;
 mod ui;
+mod window;
 
 use std::path::PathBuf;
 
@@ -36,6 +37,20 @@ fn main() -> eframe::Result {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
+    let config = match args.data_dir {
+        Some(dir) => AppConfig::from_base_dir(dir),
+        None => {
+            AppConfig::from_system_dirs().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?
+        }
+    };
+    config
+        .ensure_dirs()
+        .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+    let Some(instance) = window::Instance::acquire(config.db_path())
+        .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?
+    else {
+        return Ok(());
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1280., 800.])
@@ -46,16 +61,13 @@ fn main() -> eframe::Result {
         "Spotibee",
         options,
         Box::new(move |cc| {
-            let config = match args.data_dir {
-                Some(dir) => AppConfig::from_base_dir(dir),
-                None => AppConfig::from_system_dirs()?,
-            };
             let panels = ui::Panels::load(config.db_path());
             let mut catalog = Catalog::new(config.clone(), cc.egui_ctx.clone())?;
             catalog.recursive = panels.recursive;
             let mut import = Import::default();
             import.refresh(config.clone(), cc.egui_ctx.clone());
             Ok(Box::new(App {
+                window: window::Window::new(instance, &cc.egui_ctx)?,
                 catalog,
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
                 player: Player::new(cc.egui_ctx.clone(), config.clone())?,
@@ -69,6 +81,7 @@ fn main() -> eframe::Result {
 }
 
 struct App {
+    window: window::Window,
     config: AppConfig,
     catalog: Catalog,
     artwork: Artwork,
@@ -94,7 +107,7 @@ impl eframe::App for App {
             .capture(ctx, input, self.import.choosing_folder());
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if self.import.poll() {
             self.catalog.home_task(home::Task::Load);
             self.artwork.retry_failures();
@@ -104,8 +117,8 @@ impl eframe::App for App {
                 self.catalog.show_detail(track.id, false);
             }
         }
-        self.import.handle_close(ui.ctx());
-        self.catalog.poll(ui.ctx());
+
+        self.catalog.poll(ctx);
         if let Some(queue) = self.catalog.lists.queued.take() {
             let (batch, first, next) = *queue;
             self.player.command(self.player.controller.enqueue_batch(
@@ -119,7 +132,17 @@ impl eframe::App for App {
             self.player
                 .start_card(&self.config, source, track, index, total);
         }
-        self.player.poll(ui.ctx(), &mut self.catalog);
+        self.player.poll(ctx, &mut self.catalog);
+        if self.window.poll(
+            ctx,
+            self.player.snapshot.status == spotibee_core::PlaybackStatus::Playing,
+            self.panels.close_to_tray,
+        ) {
+            self.import.handle_close(ctx);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.artwork.poll(ui.ctx());
         self.draw(ui);
     }

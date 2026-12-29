@@ -46,6 +46,7 @@ struct Profile {
 pub(crate) struct Panels {
     tables: [std::collections::BTreeMap<String, columns::Table>; 3],
     profiles: [Option<Profile>; 3],
+    pub(crate) close_to_tray: bool,
     pub(crate) recursive: bool,
     reduced: bool,
     #[serde(skip)]
@@ -67,6 +68,7 @@ impl Default for Panels {
         Self {
             tables: Default::default(),
             profiles: [None; 3],
+            close_to_tray: true,
             recursive: true,
             profile: None,
             manual_left: false,
@@ -309,6 +311,17 @@ impl App {
                 ui.close();
             }
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
+            ui.checkbox(
+                &mut self.panels.close_to_tray,
+                "Fechar tocando recolhe à bandeja",
+            );
+            if !self.window.available {
+                ui.label("Sem bandeja, fechar encerra o aplicativo.");
+            }
+            if ui.button("Sair").clicked() {
+                self.window.quit(ui.ctx());
+                ui.close();
+            }
             ui.menu_button("Atalhos", |ui| {
                 for hint in [
                     "F5 · Atualizar biblioteca",
