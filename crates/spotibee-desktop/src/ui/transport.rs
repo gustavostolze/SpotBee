@@ -1,4 +1,5 @@
 use super::*;
+use spotibee_core::RepeatMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -41,6 +42,14 @@ fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Respons
 
 fn adjusted_volume(volume: f32, steps: i32) -> f32 {
     (volume + steps as f32 * 0.05).clamp(0., 1.)
+}
+
+fn cycle(mode: RepeatMode) -> RepeatMode {
+    match mode {
+        RepeatMode::Off => RepeatMode::All,
+        RepeatMode::All => RepeatMode::One,
+        RepeatMode::One => RepeatMode::Off,
+    }
 }
 
 pub(super) fn height(w: f32) -> f32 {
@@ -93,9 +102,9 @@ impl App {
         let span = if compact {
             cx - 80.
         } else {
-            (cx - 245.).min(w * 0.195)
+            (cx - 300.).min(w * 0.195)
         };
-        let title_end = if compact { w - 214. } else { cx - span - 68. };
+        let title_end = if compact { w - 245. } else { cx - span - 68. };
         let y = if compact { top - 12. } else { top };
         let path = self
             .catalog
@@ -154,6 +163,39 @@ impl App {
             }
         }
 
+        let mode = self.player.snapshot.repeat_mode;
+        let repeat = rect(cx + 94., y + 13., 38., 38.);
+        let description = match mode {
+            RepeatMode::Off => "Repetição desligada",
+            RepeatMode::All => "Repetir contexto",
+            RepeatMode::One => "Repetir faixa",
+        };
+        let r = hit(ui, repeat, "repeat").on_hover_text(description);
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, description));
+        focus_outline(ui, &r, repeat);
+        let color = if mode == RepeatMode::Off { MUTED } else { GOLD };
+        let p = repeat.center();
+        for d in [-1_f32, 1.] {
+            let at = |x: f32, y: f32| p + vec2(x * d, y * d);
+            ui.painter().add(Shape::line(
+                vec![at(-10., 1.), at(-10., -5.), at(-8., -7.), at(8., -7.)],
+                Stroke::new(1.6, color),
+            ));
+            ui.painter().add(Shape::line(
+                vec![at(5., -10.), at(9., -7.), at(5., -4.)],
+                Stroke::new(1.6, color),
+            ));
+        }
+        if mode == RepeatMode::One {
+            label(ui, p.x - 3., p.y, "1", 10., color);
+        }
+        if mode == RepeatMode::All {
+            ui.painter().circle_filled(p + vec2(0., 14.), 2., color);
+        }
+        if r.clicked() {
+            self.player
+                .command(self.player.controller.set_repeat_mode(cycle(mode)));
+        }
         let duration = self.player.snapshot.duration_ms;
         let position = self.player.snapshot.position_ms;
         let value = self
@@ -190,6 +232,23 @@ impl App {
         );
         label(ui, cx + span + 16., y + 72., &clock(duration), 13., SUB);
         let y = if compact { top - 12. } else { top };
+        let queue = rect(w - 234., y + 29., 36., 38.);
+        let r = hit(ui, queue, "queue").on_hover_text(if self.panels.queue {
+            "Informações da faixa"
+        } else {
+            "Fila de reprodução"
+        });
+        focus_outline(ui, &r, queue);
+        for i in 0..3 {
+            let pos = queue.min + vec2(8., 12. + i as f32 * 7.);
+            ui.painter().line_segment(
+                [pos, pos + vec2(if i == 2 { 10. } else { 20. }, 0.)],
+                Stroke::new(2., if self.panels.queue { GOLD } else { SUB }),
+            );
+        }
+        if r.clicked() {
+            self.panels.toggle_queue();
+        }
         let speaker = rect(w - 187., y + 36., 24., 24.);
         let bar = rect(w - 150., y + 36., 120., 24.);
         self.wheel.volume = Some(speaker.union(bar).expand(4.));
@@ -208,6 +267,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ciclo_de_repeticao() {
+        use RepeatMode::*;
+        assert_eq!([cycle(Off), cycle(All), cycle(One)], [All, One, Off]);
+    }
 
     #[test]
     fn transporte_separa_volume_e_progresso_em_janelas_estreitas() {

@@ -36,6 +36,7 @@ pub(crate) struct Panels {
     right: Side,
     reserved: bool,
     reduced: bool,
+    pub(super) queue: bool,
 }
 
 impl Default for Panels {
@@ -46,6 +47,7 @@ impl Default for Panels {
             right: Side::new(RIGHT, false),
             reserved: false,
             reduced: false,
+            queue: false,
         }
     }
 }
@@ -58,6 +60,12 @@ pub(super) struct Layout {
 }
 
 impl Panels {
+    pub(super) fn toggle_queue(&mut self) {
+        self.queue = !self.queue || !self.right.open;
+        self.right.open = true;
+        self.left.dismiss();
+    }
+
     pub(super) fn right_reserved(&self) -> bool {
         self.reserved
     }
@@ -204,7 +212,11 @@ impl App {
             ui.interact(area, ui.make_persistent_id("info_bg"), Sense::CLICK);
             let mut panel = ui.new_child(UiBuilder::new().max_rect(area));
             panel.set_clip_rect(area);
-            self.now(&panel, w, h, info.max(252.));
+            if self.panels.queue {
+                self.queue_panel(&mut panel, w, h, info.max(252.));
+            } else {
+                self.now(&panel, w, h, info.max(252.));
+            }
             if info >= 240. {
                 pin(
                     ui,

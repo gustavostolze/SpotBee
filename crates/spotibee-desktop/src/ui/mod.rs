@@ -1,6 +1,7 @@
 mod icons;
 mod panels;
 pub(super) use panels::Panels;
+mod queue;
 mod rows;
 mod shortcuts;
 mod transport;

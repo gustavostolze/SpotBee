@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.3.1 concluída. A próxima entrega é a **2.3.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.3.2 concluída. A próxima entrega é a **2.3.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -257,7 +257,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 #### 2.3 — Fila dinâmica e repetição
 
 - [x] **2.3.1** Estabilizar o contexto e paginar as ocorrências da fila ativa no core.
-- [ ] **2.3.2** Expor a fila ao painel direito e integrar os três modos de repetição.
+- [x] **2.3.2** Expor a fila ao painel direito e integrar os três modos de repetição.
 - [ ] **2.3.3** Abrir o menu na linha e no título inferior com Reproduzir agora, Tocar a seguir e Adicionar ao fim da fila.
 - [ ] **2.3.4** Permitir remoção da fila, pular arquivos ausentes e tratar erros de abertura.
 
@@ -266,6 +266,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **Riscos e testes.** Testar 100 mil ocorrências, mudança de página, renomeação e scan externo, ausência confirmada versus falta de permissão, parada com leitura pendente e respostas antigas.
 
 **2.3.1 concluída** — SQLite temporário privado captura IDs em ordem, com páginas de 128 e revalidação por ID. Testes de mudança de ordem, remoção, caminho, FTS e respostas antigas. Com 100 mil faixas em release, captura de 62,87 ms, mais 0,20 ms para a página final e 2.842.624 bytes temporários. Em debug Xvfb, 323 ms do comando de clique ao início e RSS de 150.176 para 162.816 KiB incluindo áudio. Formatação, Clippy e 62 testes passaram no Linux.
+
+**2.3.2 concluída** — Painel com janela de 128 itens e destaque da ocorrência atual. Botão junto ao volume alterna fila e informações. Xvfb confirmou as duas visões e indicadores. Testes cobrem páginas, ciclo Off/All/One e avanço manual. Formatação, Clippy e 64 testes passaram no Linux.
 
 #### 2.4 — Navegação da biblioteca
 
@@ -375,4 +377,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.3.2.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Expor a fila ao painel direito e integrar os três modos de repetição.
+**Próximo passo previsto · 2.3.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Abrir o menu na linha e no título inferior com Reproduzir agora, Tocar a seguir e Adicionar ao fim da fila.

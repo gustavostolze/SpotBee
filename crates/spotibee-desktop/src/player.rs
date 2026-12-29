@@ -9,10 +9,19 @@ use spotibee_core::{
 use crate::catalog::Catalog;
 
 pub struct Player {
+    pub queue: QueuePage,
     pub controller: PlayerController,
     pub snapshot: PlaybackSnapshot,
     pub error: Option<String>,
     pub seek_preview: Option<f32>,
+}
+
+#[derive(Default)]
+pub struct QueuePage {
+    pub items: Vec<spotibee_core::Occurrence>,
+    pub offset: usize,
+    pub pending: bool,
+    pub reveal: bool,
 }
 
 impl Player {
@@ -20,6 +29,7 @@ impl Player {
         let controller =
             PlayerController::with_command_listener(0.7, move || ctx.request_repaint())?;
         Ok(Self {
+            queue: QueuePage::default(),
             snapshot: controller.snapshot(),
             controller,
             error: None,
@@ -52,14 +62,19 @@ impl Player {
         loop {
             match self.controller.try_recv_event() {
                 Ok(Some(PlayerEvent::TrackChanged { track, .. })) => {
+                    self.queue = QueuePage {
+                        reveal: true,
+                        ..Default::default()
+                    };
                     self.seek_preview = None;
                     catalog.show_detail(track.id, true);
                 }
-                Ok(Some(
-                    PlayerEvent::StateChanged(_)
-                    | PlayerEvent::PlaybackEnded
-                    | PlayerEvent::QueuePage { .. },
-                )) => {}
+                Ok(Some(PlayerEvent::StateChanged(_) | PlayerEvent::PlaybackEnded)) => {}
+                Ok(Some(PlayerEvent::QueuePage { offset, items })) => {
+                    self.queue.offset = offset;
+                    self.queue.items = items;
+                    self.queue.pending = false;
+                }
                 Ok(Some(PlayerEvent::Error(message))) => {
                     self.error = Some(message);
                 }
