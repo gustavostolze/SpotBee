@@ -35,6 +35,10 @@ fn indicator(active: Option<PlaybackStatus>, hover: bool) -> Option<Icon> {
     }
 }
 
+pub(super) fn columns(x: f32, width: f32) -> Option<(f32, f32)> {
+    (width >= 680.).then_some((x + width * 0.433, x + width * 0.685))
+}
+
 pub(super) fn draw(
     ui: &Ui,
     artwork: &mut Artwork,
@@ -47,8 +51,7 @@ pub(super) fn draw(
     let x = area.left() + 8.;
     let width = area.width() - 16.;
     let y = area.center().y;
-    let artist = x + width * 0.433;
-    let album = x + width * 0.685;
+    let columns = columns(x, width);
     let track = &item.track;
     let id = ui.make_persistent_id(("track", index, track.id));
     let sense = if ui.clip_rect().contains(area.center()) {
@@ -108,26 +111,40 @@ pub(super) fn draw(
     cell(
         ui,
         x + 90.,
-        artist - 7.,
-        y,
+        columns.map_or(x + width - 56., |(artist, _)| artist - 7.),
+        if columns.is_none() { y - 10. } else { y },
         &track.title,
         14.,
         if active.is_some() { GOLD } else { WHITE },
     );
-    let artist_clicked = link(
-        ui,
-        id.with("artist"),
-        rect(artist, y - 13., album - artist - 7., 26.),
-        track.artist.as_deref(),
-        SUB,
-    );
-    let album_clicked = link(
-        ui,
-        id.with("album"),
-        rect(album, y - 13., x + width - 56. - album, 26.),
-        track.album.as_deref(),
-        MUTED,
-    );
+    let (artist_clicked, album_clicked) = if let Some((artist, album)) = columns {
+        let artist_clicked = link(
+            ui,
+            id.with("artist"),
+            rect(artist, y - 13., album - artist - 7., 26.),
+            track.artist.as_deref(),
+            SUB,
+        );
+        let album_clicked = link(
+            ui,
+            id.with("album"),
+            rect(album, y - 13., x + width - 56. - album, 26.),
+            track.album.as_deref(),
+            MUTED,
+        );
+        (artist_clicked, album_clicked)
+    } else {
+        (
+            link(
+                ui,
+                id.with("artist"),
+                rect(x + 90., y, width - 146., 21.),
+                track.artist.as_deref(),
+                MUTED,
+            ),
+            false,
+        )
+    };
     ui.painter().text(
         pos2(x + width - 5., y),
         Align2::RIGHT_CENTER,
@@ -164,6 +181,13 @@ pub(super) fn draw(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colunas_compactas_preservam_titulo_e_duracao() {
+        assert_eq!(columns(96., 768. - RAIL - 48.), None);
+        assert_eq!(columns(96., 480. - RAIL - 48.), None);
+        assert!(columns(228., 1280. - LEFT - RIGHT - 48.).is_some());
+    }
 
     #[test]
     fn indicadores_da_ocorrencia_e_hover() {

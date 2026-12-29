@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.2.2 concluída. A próxima entrega é a **2.2.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.2.3 concluída. A próxima entrega é a **2.2.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -234,7 +234,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 
 - [x] **2.2.1** Integrar teclado, foco e roda do mouse aos controles existentes.
 - [x] **2.2.2** Separar seleção, duplo clique, Play individual, links e indicadores de estado.
-- [ ] **2.2.3** Adaptar colunas, altura da barra inferior e limites da janela à área útil.
+- [x] **2.2.3** Adaptar colunas, altura da barra inferior e limites da janela à área útil.
 - [ ] **2.2.4** Permitir abrir, recolher, redimensionar e fixar painéis com animações leves.
 
 **Aceite.** O player não intercepta a digitação, a navegação nem a rolagem da lista. Um clique seleciona e um duplo clique válido toca uma vez. Em 768 × 1336, todos os controles continuam acessíveis.
@@ -249,6 +249,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - O usuário confirmou os atalhos, o Tab após o ajuste visual, os saltos em MP3, FLAC e WAV e a transição automática. O aviso `invalid main_data_begin` do Symphonia ocorreu nos mesmos cinco saltos em MP3 que na versão `92adced`, sem falha auditiva relatada. O touchpad foi simulado.
 
 **2.2.2 concluída** — Clique seleciona, Enter e duplo clique reproduzem. Controle e links têm alvos independentes. A navegação por ID entra na 2.4.3. Eventos egui e Xvfb com 400 MP3 sintéticos confirmaram numeração, foco, pausa, busca, rolagem e uma reprodução por ativação. Formatação, Clippy e 56 testes passaram no Linux.
+
+**2.2.3 concluída** — Mínimo de 480 × 480 pontos. Abaixo de 900 o transporte ocupa 156 pontos. Título e artista compartilham a coluna quando a tabela tem menos de 680 pontos. Inspeção Xvfb em 480 × 480, 900 × 640 e 768 × 1336, incluindo escala de 150% no vertical. Formatação, Clippy e 58 testes passaram no Linux.
 
 #### 2.3 — Fila dinâmica e repetição
 
@@ -369,4 +371,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.2.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Adaptar colunas, altura da barra inferior e limites da janela à área útil.
+**Próximo passo previsto · 2.2.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Permitir abrir, recolher, redimensionar e fixar painéis com animações leves.

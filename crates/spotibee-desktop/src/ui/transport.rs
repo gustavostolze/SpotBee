@@ -43,6 +43,10 @@ fn adjusted_volume(volume: f32, steps: i32) -> f32 {
     (volume + steps as f32 * 0.05).clamp(0., 1.)
 }
 
+pub(super) fn height(w: f32) -> f32 {
+    if w < 900. { 156. } else { 96. }
+}
+
 impl App {
     pub(super) fn perform(&mut self, action: Action) {
         let snapshot = &self.player.snapshot;
@@ -77,14 +81,22 @@ impl App {
 
     pub(super) fn controls(&mut self, ui: &Ui, w: f32, y: f32) {
         let cx = w / 2.;
+        let compact = w < 900.;
+        let top = y;
         ui.painter()
-            .rect_filled(rect(0., y, w, 96.), 0., Color32::from_rgb(30, 31, 37));
+            .rect_filled(rect(0., y, w, height(w)), 0., Color32::from_rgb(30, 31, 37));
         ui.painter().rect_filled(rect(0., y, w, 1.), 0., LINE);
         let current = self.player.snapshot.current_track.as_ref();
         let status = self.player.snapshot.status;
         let playing = status == PlaybackStatus::Playing;
         let stopped = status == PlaybackStatus::Stopped;
-        let span = w * 0.195;
+        let span = if compact {
+            cx - 80.
+        } else {
+            (cx - 245.).min(w * 0.195)
+        };
+        let title_end = if compact { w - 214. } else { cx - span - 68. };
+        let y = if compact { top - 12. } else { top };
         let path = self
             .catalog
             .detail
@@ -92,11 +104,11 @@ impl App {
             .and_then(|d| d.artwork_cache_path.as_deref());
         cover(ui, &mut self.artwork, path, rect(24., y + 18., 60., 60.));
         if let Some(track) = current {
-            cell(ui, 99., cx - span - 68., y + 37., &track.title, 16., WHITE);
+            cell(ui, 99., title_end, y + 37., &track.title, 16., WHITE);
             cell(
                 ui,
                 99.,
-                cx - span - 68.,
+                title_end,
                 y + 59.,
                 track.artist.as_deref().unwrap_or("Artista desconhecido"),
                 14.,
@@ -106,6 +118,7 @@ impl App {
             label(ui, 99., y + 48., "Spotibee", 16., SUB);
         }
 
+        let y = top + height(w) - 96.;
         let buttons = [
             (Icon::Previous, "Anterior", Action::Previous),
             if playing {
@@ -176,6 +189,7 @@ impl App {
             SUB,
         );
         label(ui, cx + span + 16., y + 72., &clock(duration), 13., SUB);
+        let y = if compact { top - 12. } else { top };
         let speaker = rect(w - 187., y + 36., 24., 24.);
         let bar = rect(w - 150., y + 36., 120., 24.);
         self.wheel.volume = Some(speaker.union(bar).expand(4.));
@@ -194,6 +208,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transporte_separa_volume_e_progresso_em_janelas_estreitas() {
+        for w in [480., 512., 768., 899.] {
+            assert_eq!(height(w), 156.);
+        }
+        assert_eq!(height(900.), 96.);
+    }
 
     #[test]
     fn volume_usa_passos_de_cinco_por_cento_sem_extrapolar_o_slider() {

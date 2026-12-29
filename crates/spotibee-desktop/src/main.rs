@@ -38,7 +38,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([1280., 800.])
-            .with_min_inner_size([980., 640.]),
+            .with_min_inner_size([480., 480.]),
         ..Default::default()
     };
     eframe::run_native(

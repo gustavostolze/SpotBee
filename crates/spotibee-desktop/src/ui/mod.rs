@@ -20,6 +20,7 @@ const GOLD: Color32 = Color32::from_rgb(255, 191, 65);
 const WHITE: Color32 = Color32::from_rgb(244, 244, 247);
 const MUTED: Color32 = Color32::from_rgb(158, 161, 174);
 const SUB: Color32 = Color32::from_rgb(202, 204, 214);
+const RAIL: f32 = 72.;
 const LEFT: f32 = 204.;
 const RIGHT: f32 = 288.;
 
@@ -84,30 +85,39 @@ fn cover(ui: &Ui, art: &mut Artwork, path: Option<&Path>, area: Rect) {
 impl App {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
         let w = ui.max_rect().width();
-        let h = ui.max_rect().height() - 96.;
+        let h = ui.max_rect().height() - transport::height(w);
+        let left = if w >= 1080. { LEFT } else { RAIL };
+        let right = if w >= 1280. { RIGHT } else { 0. };
         ui.painter().rect_filled(ui.max_rect(), 0., BG);
         let keyboard = shortcuts::Keyboard::before_widgets(ui.ctx(), self.import.choosing_folder());
-        self.nav(ui, h);
-        self.now(ui, w, h);
-        self.library(ui, w, h, keyboard.list_key(ui.ctx()));
+        self.nav(ui, h, left);
+        if right > 0. {
+            self.now(ui, w, h);
+        }
+        self.library(ui, left, w - right, h, keyboard.list_key(ui.ctx()));
         self.controls(ui, w, h);
         self.shortcuts(ui, keyboard);
-        for x in [LEFT, w - RIGHT] {
+        for x in [left, w - right] {
             ui.painter().rect_filled(rect(x, 0., 1., h), 0., LINE);
         }
     }
 
-    fn nav(&mut self, ui: &mut Ui, h: f32) {
-        ui.painter().rect_filled(rect(0., 0., LEFT, h), 0., PANEL);
+    fn nav(&mut self, ui: &mut Ui, h: f32, left: f32) {
+        ui.painter().rect_filled(rect(0., 0., left, h), 0., PANEL);
         icon(ui, Icon::Logo, rect(21., 23., 34., 34.));
-        label(ui, 63., 39., "Spotibee", 25., WHITE);
-        label(ui, 24., 104., "BIBLIOTECA", 12., MUTED);
-        let music = rect(12., 124., LEFT - 24., 41.);
+        let expanded = left > RAIL;
+        if expanded {
+            label(ui, 63., 39., "Spotibee", 25., WHITE);
+            label(ui, 24., 104., "BIBLIOTECA", 12., MUTED);
+        }
+        let music = rect(12., 124., left - 24., 41.);
         ui.painter()
             .rect_filled(music, 8., Color32::from_rgb(59, 49, 32));
         icon(ui, Icon::Notes, rect(24., 133., 23., 23.));
-        label(ui, 59., 144., "Músicas", 15., GOLD);
-        let response = hit(ui, music, "music");
+        if expanded {
+            label(ui, 59., 144., "Músicas", 15., GOLD);
+        }
+        let response = hit(ui, music, "music").on_hover_text("Músicas");
         focus_outline(ui, &response, music);
         if response.clicked() {
             self.catalog.query.clear();
@@ -117,7 +127,7 @@ impl App {
         let area = music.translate(vec2(0., 46.));
         let busy = self.import.busy();
         if !busy {
-            let r = hit(ui, area, "import");
+            let r = hit(ui, area, "import").on_hover_text("Importar pasta");
             if r.hovered() {
                 ui.painter().rect_filled(area, 8., LINE);
             }
@@ -127,6 +137,22 @@ impl App {
             }
         }
         icon(ui, Icon::Folder, rect(24., 179., 23., 23.));
+        if !expanded {
+            if !self.import.status.is_empty() {
+                let report = area.translate(vec2(0., 46.));
+                label(
+                    ui,
+                    31.,
+                    report.center().y,
+                    if self.import.warning { "!" } else { "i" },
+                    17.,
+                    GOLD,
+                );
+                ui.interact(report, ui.make_persistent_id("report"), Sense::hover())
+                    .on_hover_text(&self.import.status);
+            }
+            return;
+        }
         label(
             ui,
             59.,
@@ -142,7 +168,7 @@ impl App {
             } else {
                 SUB
             };
-            let region = rect(24., 278., LEFT - 46., h - 300.);
+            let region = rect(24., 278., left - 46., h - 300.);
             let text = ui.painter().layout(
                 self.import.status.clone(),
                 FontId::proportional(14.),
@@ -235,9 +261,9 @@ impl App {
         );
     }
 
-    fn library(&mut self, ui: &mut Ui, w: f32, h: f32, key: Option<Key>) {
-        let x = LEFT + 24.;
-        let width = w - LEFT - RIGHT - 48.;
+    fn library(&mut self, ui: &mut Ui, left: f32, w: f32, h: f32, key: Option<Key>) {
+        let x = left + 24.;
+        let width = w - left - 48.;
         let field = rect(x, 22., width, 38.);
         ui.painter()
             .rect_filled(field, 8., Color32::from_rgb(36, 37, 44));
@@ -247,9 +273,13 @@ impl App {
             TextEdit::singleline(&mut self.catalog.query)
                 .font(FontId::proportional(15.))
                 .hint_text(
-                    RichText::new("Buscar músicas, artistas ou álbuns")
-                        .color(MUTED)
-                        .size(15.),
+                    RichText::new(if width < 380. {
+                        "Buscar na biblioteca"
+                    } else {
+                        "Buscar músicas, artistas ou álbuns"
+                    })
+                    .color(MUTED)
+                    .size(15.),
                 )
                 .text_color(WHITE)
                 .align(Align2::LEFT_CENTER)
@@ -284,15 +314,11 @@ impl App {
             FontId::proportional(14.),
             MUTED,
         );
-        let artist = x + width * 0.433;
-        let album = x + width * 0.685;
-        for (xx, name) in [
-            (x + 6., "#"),
-            (x + 44., "TÍTULO"),
-            (artist, "ARTISTA"),
-            (album, "ÁLBUM"),
-        ] {
-            label(ui, xx, 149., name, 12., MUTED);
+        label(ui, x + 6., 149., "#", 12., MUTED);
+        label(ui, x + 44., 149., "TÍTULO", 12., MUTED);
+        if let Some((artist, album)) = rows::columns(x, width) {
+            label(ui, artist, 149., "ARTISTA", 12., MUTED);
+            label(ui, album, 149., "ÁLBUM", 12., MUTED);
         }
         icon(ui, Icon::Time, rect(x + width - 29., 140., 18., 18.));
         ui.painter().rect_filled(rect(x, 168., width, 1.), 0., LINE);
