@@ -57,6 +57,13 @@ impl App {
                 }
                 let y = area.center().y;
                 let remove = rect(w - 47., y - 15., 30., 30.);
+                let handle = Rect::from_min_max(area.min, pos2(remove.left(), area.bottom()));
+                if let Some((id, after)) =
+                    drag::row(ui, Id::unique("queue_drag"), item.id, area, handle)
+                    && let Err(err) = self.player.controller.move_occurrence(id, item.id, after)
+                {
+                    self.player.error = Some(err.to_string());
+                }
                 let r = ui
                     .interact(
                         remove,

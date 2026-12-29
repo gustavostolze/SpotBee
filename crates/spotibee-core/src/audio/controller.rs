@@ -56,6 +56,7 @@ type ReaderJob = Box<dyn FnOnce() + Send>;
 enum Edit {
     Collection(crate::Collection, String, bool),
     Insert(i64, bool),
+    Move(i64, i64, bool),
     Remove(i64),
 }
 
@@ -333,6 +334,9 @@ impl PlayerController {
                                 Edit::Collection(source, query, next) => q
                                     .insert_collection(&source, &query, next)
                                     .map(|q| (q, false)),
+                                Edit::Move(id, target, after) => {
+                                    q.move_item(id, target, after).map(|q| (q, false))
+                                }
                                 Edit::Remove(id) => q.remove(id),
                             });
                         PlayerCommand::Edited(session, result)
@@ -377,6 +381,10 @@ impl PlayerController {
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    pub fn move_occurrence(&self, id: i64, anchor: i64, after: bool) -> Result<()> {
+        self.send(PlayerCommand::Edit(Edit::Move(id, anchor, after)))
     }
 
     pub fn remove_occurrence(&self, id: i64) -> Result<()> {

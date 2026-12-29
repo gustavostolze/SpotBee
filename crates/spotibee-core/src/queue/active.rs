@@ -134,6 +134,35 @@ impl ActiveQueue {
         Ok(item)
     }
 
+    pub fn move_item(&mut self, id: i64, anchor: i64, after: bool) -> Result<PlaybackQueue> {
+        let tx = self.db.conn_mut().transaction()?;
+        let position = |key: i64| {
+            tx.query_row("SELECT position FROM active WHERE id=?1", [key], |r| {
+                r.get::<_, usize>(0)
+            })
+        };
+        let from = position(id)?;
+        let target = position(anchor)?;
+        let current = tx.query_row(
+            "SELECT id FROM active WHERE position=?1",
+            [self.index],
+            |r| r.get::<_, i64>(0),
+        )?;
+        if id != anchor {
+            let to = target + usize::from(after) - usize::from(from < target);
+            tx.execute(
+                "UPDATE active SET position=-position-1 WHERE position BETWEEN ?1 AND ?2",
+                params![from.min(to), from.max(to)],
+            )?;
+            tx.execute("UPDATE active SET position=CASE WHEN id=?1 THEN ?2 ELSE -position-1+?3 END WHERE position<0",
+                params![id,to,if from<to {-1} else {1}])?;
+        }
+        let index = position(current)?;
+        tx.commit()?;
+        self.index = index;
+        self.current()
+    }
+
     pub fn remove(&mut self, id: i64) -> Result<(PlaybackQueue, bool)> {
         let tx = self.db.conn_mut().transaction()?;
         let position: usize = tx.query_row(
@@ -386,6 +415,31 @@ mod tests {
                 .map(|item| item.track.id)
                 .collect::<Vec<_>>(),
             [1, 2, 1, 2, 3, 4, 3, 4]
+        );
+    }
+
+    #[test]
+    fn fila_move_atual_e_vizinhos_sem_editar_a_origem() {
+        use crate::Collection;
+        let db = catalog(4);
+        let id = library_repo::create_playlist(db.conn(), "Origem", None).unwrap();
+        for track in [1, 2, 2, 3, 4] {
+            library_repo::append_checked(db.conn(), id, track, true).unwrap();
+        }
+        let original = library_repo::occurrences(db.conn(), id, 10, 0).unwrap();
+        let mut q = ActiveQueue::capture(db, &Collection::Playlist(id), Some(""), 2, 2).unwrap();
+        let items = q.page(0).unwrap();
+        let current = items[2].id;
+        q.move_item(items[4].id, items[0].id, false).unwrap();
+        assert_eq!(q.index, 3);
+        q.move_item(current, items[3].id, true).unwrap();
+        assert_eq!(q.index, 4);
+        assert!(q.move_item(current, 999, false).is_err());
+        assert_eq!(q.page(0).unwrap()[4].id, current);
+        assert_eq!(q.current().unwrap().occurrence_id, Some(original[2].id));
+        assert_eq!(
+            library_repo::occurrences(q.db.conn(), id, 10, 0).unwrap(),
+            original
         );
     }
 
