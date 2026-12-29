@@ -44,6 +44,7 @@ struct Profile {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Panels {
+    tables: [std::collections::BTreeMap<String, columns::Table>; 3],
     profiles: [Option<Profile>; 3],
     pub(crate) recursive: bool,
     reduced: bool,
@@ -64,6 +65,7 @@ pub(crate) struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         Self {
+            tables: Default::default(),
             profiles: [None; 3],
             recursive: true,
             profile: None,
@@ -146,7 +148,15 @@ impl Panels {
         }
     }
 
+    pub(super) fn table(&mut self, screen: &str) -> &mut columns::Table {
+        let tables = &mut self.tables[self.profile.unwrap_or_default()];
+        let table = tables.entry(screen.into()).or_default();
+        table.validate();
+        table
+    }
+
     fn reset_layout(&mut self) {
+        self.tables = Default::default();
         self.profiles.fill(None);
         self.profile = None;
     }

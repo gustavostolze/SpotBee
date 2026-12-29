@@ -1,4 +1,4 @@
-use super::library_repo::map_library_track;
+use super::library_repo::{library_columns, map_library_track};
 use crate::{Collection, Directory, Entry, LibraryTrack, Result, SortKey, TrackOrder};
 use rusqlite::{Connection, params};
 
@@ -95,8 +95,7 @@ macro_rules! statements {
     ($from:literal, $order:expr, $id:expr, $occurrence:literal, $date:literal) => {
         (
             concat!(
-                "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-                 t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,
+                "SELECT ", library_columns!(), ",
                  count(*) OVER(),", $occurrence, ",", $date, " ", $from,
                 " ORDER BY ", $order, " LIMIT ?5 OFFSET ?6"
             ),
@@ -254,8 +253,7 @@ pub(crate) fn page(
             ($predicate:literal,$key:literal) => {{
                 let total=conn.query_row(concat!("SELECT count(*) FROM tracks t WHERE t.is_missing=0 AND ",$predicate),[],|r|r.get(0))?;
                 let mut stmt=conn.prepare_cached(concat!(
-                    "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-                    t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating
+                    "SELECT ", library_columns!(), "
                     FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
                     LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
                     WHERE t.is_missing=0 AND ",$predicate," ORDER BY ",$key," DESC,t.id LIMIT ?1 OFFSET ?2"))?;
@@ -282,10 +280,10 @@ pub(crate) fn page(
     let mut count = 0;
     let rows = stmt
         .query_map(params![id, filter, prefix, recursive, limit, offset], |r| {
-            count = r.get(15)?;
+            count = r.get(20)?;
             let mut item = map_library_track(r)?;
-            item.occurrence_id = r.get(16)?;
-            item.added_local = r.get(17)?;
+            item.occurrence_id = r.get(21)?;
+            item.added_local = r.get(22)?;
             Ok(item)
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -368,6 +366,23 @@ mod tests {
             }
             eprintln!("três consultas {size} {:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn pagina_inclui_dados_opcionais_sem_duplicar_faixas() {
+        let db = sample();
+        let conn = db.conn();
+        conn.execute_batch("UPDATE tracks SET sample_rate=44100,bitrate_kbps=192,play_count=4,last_played_at=10 WHERE id=1;
+            INSERT INTO genres VALUES(1,'Rock','rock'),(2,'Jazz','jazz');
+            INSERT INTO track_genres(track_id,genre_id) VALUES(1,1),(1,2);").unwrap();
+        let (_, rows) = page(conn, &Collection::TopTracks, "", 1, 0).unwrap();
+        let row = &rows[0];
+        assert_eq!(row.genre.as_deref(), Some("Jazz, Rock"));
+        assert_eq!(
+            (row.bitrate_kbps, row.sample_rate, row.play_count),
+            (Some(192), Some(44100), 4)
+        );
+        assert!(row.last_played_local.is_some());
     }
 
     #[test]

@@ -126,29 +126,19 @@ fn indicator(active: Option<PlaybackStatus>, hover: bool) -> Option<Icon> {
     }
 }
 
-pub(super) fn columns(x: f32, width: f32) -> Option<(f32, f32)> {
-    (width >= 680.).then_some((x + width * 0.433, x + width * 0.685))
-}
-
 pub(super) fn draw(
     ui: &Ui,
     artwork: &mut Artwork,
     area: Rect,
     item: &LibraryTrack,
     index: usize,
-    (selected, show_rating): (bool, bool),
+    (selected, layout): (bool, &columns::Layout),
     active: Option<PlaybackStatus>,
 ) -> Action {
     let x = area.left() + 8.;
-    let width = area.width() - 16.;
     let y = area.center().y;
-    let columns = columns(x, width);
-    let end = if item.added_local.is_some() {
-        x + width - 117.
-    } else {
-        x + width - 56.
-    };
-    let end = if show_rating { end - 48. } else { end };
+    let compact = layout.height < 40.;
+    let size = if compact { 26. } else { 34. };
     let track = &item.track;
     let id = ui.make_persistent_id(("track", index, track.id, item.occurrence_id));
     let sense = if ui.clip_rect().contains(area.center()) {
@@ -203,77 +193,75 @@ pub(super) fn draw(
         ui,
         artwork,
         item.artwork_cache_path.as_deref(),
-        rect(x + 44., y - 17., 34., 34.),
+        rect(x + 44., y - size / 2., size, size),
     );
+    let title = x + size + 56.;
+    let end = layout.title_end - 5.;
     cell(
         ui,
-        x + 90.,
-        columns.map_or(end, |(artist, _)| artist - 7.),
-        if columns.is_none() { y - 10. } else { y },
+        title,
+        end,
+        if layout.stacked {
+            y - if compact { 8. } else { 10. }
+        } else {
+            y
+        },
         &track.title,
         14.,
         if active.is_some() { GOLD } else { WHITE },
     );
-    let (artist_clicked, album_clicked) = if let Some((artist, album)) = columns {
-        let artist_clicked = link(
+    let mut artist_clicked = layout.stacked
+        && link(
             ui,
             id.with("artist"),
-            rect(artist, y - 13., album - artist - 7., 26.),
+            rect(title, y, end - title, layout.height / 2. - 1.),
             track.artist.as_deref(),
-            SUB,
-        );
-        let album_clicked = link(
-            ui,
-            id.with("album"),
-            rect(album, y - 13., end - album, 26.),
-            track.album.as_deref(),
             MUTED,
         );
-        (artist_clicked, album_clicked)
-    } else {
-        (
-            link(
-                ui,
-                id.with("artist"),
-                rect(x + 90., y, end - x - 90., 21.),
-                track.artist.as_deref(),
-                MUTED,
-            ),
-            false,
-        )
-    };
-    ui.painter().text(
-        pos2(
-            x + width - 5.,
-            if item.added_local.is_some() {
-                y - 9.
+    let mut album_clicked = false;
+    for &(field, start, width) in &layout.cells {
+        use columns::Field::*;
+        let area = rect(start, y - 14., width - 3., 28.);
+        let value = match field {
+            Artist => {
+                artist_clicked = link(ui, id.with("artist"), area, track.artist.as_deref(), SUB);
+                continue;
+            }
+            Album => {
+                album_clicked = link(ui, id.with("album"), area, track.album.as_deref(), MUTED);
+                continue;
+            }
+            Rating => {
+                if let Some(choice) = rating(ui, id.with("rating"), area, item.rating) {
+                    return choice;
+                }
+                continue;
+            }
+            Added => item.added_local.clone(),
+            Duration => Some(clock(track.duration_ms)),
+            Year => track.year.map(|v| v.to_string()),
+            Genre => item.genre.clone(),
+            Format => Some(track.codec.to_uppercase()),
+            Bitrate => item.bitrate_kbps.map(|v| format!("{v} kbps")),
+            Frequency => item
+                .sample_rate
+                .map(|v| format!("{} kHz", v as f32 / 1000.)),
+            Plays => Some(item.play_count.to_string()),
+            Last => item.last_played_local.clone(),
+        };
+        cell(
+            ui,
+            start + 3.,
+            area.right(),
+            y,
+            value.as_deref().unwrap_or("—"),
+            if matches!(field, Added | Last) {
+                12.
             } else {
-                y
+                14.
             },
-        ),
-        Align2::RIGHT_CENTER,
-        clock(track.duration_ms),
-        FontId::proportional(14.),
-        MUTED,
-    );
-    if let Some(added) = &item.added_local {
-        ui.painter().text(
-            pos2(x + width - 5., y + 10.),
-            Align2::RIGHT_CENTER,
-            added,
-            FontId::proportional(11.),
             MUTED,
         );
-    }
-    if show_rating
-        && let Some(choice) = rating(
-            ui,
-            id.with("rating"),
-            rect(end, y - 15., 46., 30.),
-            item.rating,
-        )
-    {
-        return choice;
     }
     if let Some(action) = menu(&row, true, item.added_local.is_some()) {
         return action;
@@ -313,9 +301,10 @@ mod tests {
 
     #[test]
     fn colunas_compactas_preservam_titulo_e_duracao() {
-        assert_eq!(columns(96., 768. - RAIL - 48.), None);
-        assert_eq!(columns(96., 480. - RAIL - 48.), None);
-        assert!(columns(228., 1280. - LEFT - RIGHT - 48.).is_some());
+        let t = columns::Table::default();
+        assert!(t.layout(96., 768. - RAIL - 48., false).stacked);
+        assert!(t.layout(96., 480. - RAIL - 48., false).stacked);
+        assert!(!t.layout(228., 1280. - LEFT - RIGHT - 48., false).stacked);
     }
 
     #[test]
@@ -334,6 +323,11 @@ mod tests {
         let ctx = Context::default();
         let mut art = Artwork::new(ctx.clone()).unwrap();
         let item = LibraryTrack {
+            genre: None,
+            bitrate_kbps: None,
+            sample_rate: None,
+            play_count: 0,
+            last_played_local: None,
             rating: None,
             occurrence_id: None,
             added_local: None,
@@ -370,7 +364,7 @@ mod tests {
                             rect(0., i as f32 * 50., 800., 50.),
                             &item,
                             i,
-                            (false, true),
+                            (false, &columns::Table::default().layout(8., 784., false)),
                             (i == 1).then_some(PlaybackStatus::Playing),
                         );
                         if action != Action::None {

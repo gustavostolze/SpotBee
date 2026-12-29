@@ -581,6 +581,19 @@ pub fn search_tracks(conn: &Connection, query: &str, limit: u32) -> Result<Vec<T
         .collect())
 }
 
+// Projeção comum às páginas de faixas. O índice de track_genres começa por track_id.
+macro_rules! library_columns {
+    () => {
+        "t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
+        t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,
+        (SELECT group_concat(g.name, ', ' ORDER BY g.name) FROM track_genres tg
+         JOIN genres g ON g.id=tg.genre_id WHERE tg.track_id=t.id),
+        t.bitrate_kbps,t.sample_rate,t.play_count,
+        strftime('%d/%m/%Y %H:%M', t.last_played_at, 'unixepoch', 'localtime')"
+    };
+}
+pub(crate) use library_columns;
+
 // Os mesmos predicados determinam o tamanho da rolagem e as linhas de cada página.
 // Somente literais SQL são combinados, todos os valores vêm de parâmetros.
 macro_rules! catalog_query {
@@ -588,9 +601,9 @@ macro_rules! catalog_query {
         (
             concat!("SELECT COUNT(*) ", $from),
             concat!(
-                "SELECT t.id, t.path, t.title, ar.name, al.title,
-                    t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                    aw.cache_path,t.primary_artist_id,t.album_id,t.rating
+                "SELECT ",
+                library_columns!(),
+                "
                  FROM (SELECT t.id, t.title, ",
                 $rank,
                 " AS rank ",
@@ -673,6 +686,11 @@ pub fn track_page(
 
 pub(crate) fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
+        genre: row.get(15)?,
+        bitrate_kbps: row.get(16)?,
+        sample_rate: row.get(17)?,
+        play_count: row.get(18)?,
+        last_played_local: row.get(19)?,
         rating: row
             .get::<_, Option<i64>>(14)?
             .and_then(|v| u8::try_from(v).ok()),
@@ -710,16 +728,16 @@ pub(crate) fn ranked_page(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<LibraryTrack>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT t.id, t.path, t.title, ar.name, al.title,
-                t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                aw.cache_path,t.primary_artist_id,t.album_id,t.rating
+    let mut stmt = conn.prepare_cached(concat!(
+        "SELECT ",
+        library_columns!(),
+        "
          FROM temp.ranked_tracks r JOIN tracks t ON t.id = r.track_id
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id
          LEFT JOIN artwork aw ON aw.id = COALESCE(t.artwork_id, al.artwork_id)
-         WHERE r.rowid > ?1 ORDER BY r.rowid LIMIT ?2",
-    )?;
+         WHERE r.rowid > ?1 ORDER BY r.rowid LIMIT ?2"
+    ))?;
     let rows = stmt.query_map(params![offset, limit], map_library_track)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -934,17 +952,20 @@ pub fn occurrences(
     limit: usize,
     offset: usize,
 ) -> Result<Vec<crate::PlaylistOccurrence>> {
-    let mut stmt=conn.prepare_cached("SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-        t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,pt.id,pt.position,pt.added_at
+    let mut stmt = conn.prepare_cached(concat!(
+        "SELECT ",
+        library_columns!(),
+        ",pt.id,pt.position,pt.added_at
         FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id
         LEFT JOIN artists ar ON ar.id=t.primary_artist_id LEFT JOIN albums al ON al.id=t.album_id
         LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
-        WHERE pt.playlist_id=?1 ORDER BY pt.position LIMIT ?2 OFFSET ?3")?;
+        WHERE pt.playlist_id=?1 ORDER BY pt.position LIMIT ?2 OFFSET ?3"
+    ))?;
     let rows = stmt.query_map(params![id, limit, offset], |r| {
         Ok(crate::PlaylistOccurrence {
-            id: r.get(15)?,
-            position: r.get(16)?,
-            added_at: r.get(17)?,
+            id: r.get(20)?,
+            position: r.get(21)?,
+            added_at: r.get(22)?,
             item: map_library_track(r)?,
         })
     })?;

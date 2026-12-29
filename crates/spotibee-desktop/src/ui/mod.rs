@@ -1,4 +1,5 @@
 mod browse;
+mod columns;
 mod drag;
 mod home;
 mod icons;
@@ -461,11 +462,18 @@ impl App {
             FontId::proportional(14.),
             MUTED,
         );
-        if self.sort_header(ui, x, width) {
+        let view = &self.catalog.view;
+        let screen = columns::screen(&view.source, view.global || searching && !view.local);
+        let dated = matches!(
+            view.source,
+            spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
+        );
+        let columns = self.panels.table(screen).layout(x, width, dated);
+        let height = columns.height;
+        if self.sort_header(ui, x, screen, &columns) {
             ui.ctx().request_repaint();
             return;
         }
-        let show_rating = width >= 420. && self.catalog.show_rating;
         ui.painter().rect_filled(rect(x, 168., width, 1.), 0., LINE);
 
         let mut bottom = h;
@@ -528,19 +536,19 @@ impl App {
                     self.catalog.view.selected = Some((index, row.track.clone()));
                     reveal = Some(index);
                 } else {
-                    scroll = scroll.vertical_scroll_offset(index as f32 * 50.);
+                    scroll = scroll.vertical_scroll_offset(index as f32 * height);
                 }
             }
         }
         let mut target = None;
-        let output = scroll.show_rows(&mut list, 50., count, |ui, range| {
+        let output = scroll.show_rows(&mut list, height, count, |ui, range| {
             self.catalog.visible(range.clone());
             if let Some(index) = reveal {
-                let y = ui.cursor().top() + (index as f32 - range.start as f32) * 50.;
-                ui.scroll_to_rect(rect(x, y, width, 50.), None);
+                let y = ui.cursor().top() + (index as f32 - range.start as f32) * height;
+                ui.scroll_to_rect(rect(x, y, width, height), None);
             }
             for index in range {
-                let (_, area) = ui.allocate_space(vec2(width + 16., 50.));
+                let (_, area) = ui.allocate_space(vec2(width + 16., height));
                 let Some(item) = self.catalog.row(index) else {
                     label(ui, x, area.center().y, "…", 14., MUTED);
                     continue;
@@ -568,7 +576,7 @@ impl App {
                     area,
                     item,
                     index,
-                    (selected, show_rating),
+                    (selected, &columns),
                     active,
                 );
                 if let spotibee_core::Collection::Playlist(list) = self.catalog.view.source

@@ -188,7 +188,6 @@ struct History {
 pub struct Catalog {
     pub home: crate::home::Home,
     pub start: Option<(Collection, spotibee_core::TrackSummary, usize, usize)>,
-    pub show_rating: bool,
     pub lists: Lists,
     pub tree: Tree,
     pub recursive: bool,
@@ -302,7 +301,6 @@ impl Catalog {
         Self {
             home: Default::default(),
             start: None,
-            show_rating: true,
             lists: Lists::default(),
             requests,
             replies,
@@ -650,6 +648,11 @@ mod tests {
         let mut catalog = Catalog::connect(tx, rx);
         catalog.poll(&ctx);
         let row = LibraryTrack {
+            genre: None,
+            bitrate_kbps: None,
+            sample_rate: None,
+            play_count: 0,
+            last_played_local: None,
             rating: None,
             occurrence_id: None,
             added_local: None,

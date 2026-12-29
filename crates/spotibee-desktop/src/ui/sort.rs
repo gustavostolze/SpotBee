@@ -63,7 +63,13 @@ fn column(ui: &Ui, x: f32, title: &str, key: SortKey, current: Option<TrackOrder
 }
 
 impl App {
-    pub(super) fn sort_header(&mut self, ui: &Ui, x: f32, width: f32) -> bool {
+    pub(super) fn sort_header(
+        &mut self,
+        ui: &mut Ui,
+        x: f32,
+        screen: &str,
+        layout: &columns::Layout,
+    ) -> bool {
         let view = &self.catalog.view;
         let current = view.effective_order();
         let playlist = matches!(view.source, Collection::Playlist(_));
@@ -72,8 +78,7 @@ impl App {
             view.source == Collection::Tracks && view.query.chars().any(char::is_alphanumeric);
         let mut selected = None;
         let area = rect(x, 135., 33., 28.);
-        let button =
-            hit(ui, area, "sort_selector").on_hover_text("Ordenação e coluna de avaliação");
+        let button = hit(ui, area, "sort_selector").on_hover_text("Ordenação, colunas e densidade");
         focus_outline(ui, &button, area);
         let p = area.center();
         for i in 0..3 {
@@ -90,8 +95,26 @@ impl App {
                 ),
             );
         }
+        let editor = ui.make_persistent_id(("columns", screen));
+        if ui.data(|d| d.get_temp::<bool>(editor).unwrap_or_default()) {
+            let response = Modal::new(editor).show(ui.ctx(), |ui| {
+                ui.heading("Colunas e densidade");
+                self.panels.table(screen).edit(ui, dated);
+                if ui.button("Concluir").clicked() {
+                    ui.close();
+                }
+            });
+            if response.should_close() {
+                ui.data_mut(|d| d.remove::<bool>(editor));
+            }
+        }
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(188.);
+            if ui.button("Colunas e densidade…").clicked() {
+                ui.data_mut(|d| d.insert_temp(editor, true));
+                ui.close();
+            }
+            ui.separator();
             ui.strong("Ordenar por");
             if playlist
                 && ui
@@ -131,47 +154,28 @@ impl App {
                     }
                 }
             }
-            if width >= 420. {
-                ui.separator();
-                ui.checkbox(&mut self.catalog.show_rating, "Mostrar coluna de nota");
-            }
             if selected.is_some() {
                 ui.close();
             }
         });
 
-        let columns = rows::columns(x, width);
-        let rating = width >= 420. && self.catalog.show_rating;
-        if let Some(order) = current {
-            let visible = match order.key {
-                SortKey::Title | SortKey::Duration => true,
-                SortKey::Artist | SortKey::Album => columns.is_some(),
-                SortKey::Rating => rating,
-                SortKey::Added => dated,
-                _ => false,
-            };
-            if !visible {
-                let end = columns.map_or(
-                    x + width - if dated { 170. } else { 110. },
-                    |(artist, _)| artist - 6.,
-                );
-                if end > x + 140. {
-                    let direction = if order.descending {
-                        "decrescente"
-                    } else {
-                        "crescente"
-                    };
-                    cell(
-                        ui,
-                        x + 114.,
-                        end,
-                        149.,
-                        &format!("{} · {direction}", name(order.key, dated)),
-                        11.,
-                        GOLD,
-                    );
-                }
-            }
+        if let Some(order) = current
+            && order.key != SortKey::Title
+            && !layout
+                .cells
+                .iter()
+                .any(|(f, ..)| f.sort() == Some(order.key))
+        {
+            let direction = if order.descending { "↓" } else { "↑" };
+            cell(
+                ui,
+                x + 114.,
+                layout.title_end - 4.,
+                149.,
+                &format!("{direction} {}", name(order.key, dated)),
+                11.,
+                GOLD,
+            );
         }
         let mut header = |start, title, key| {
             if column(ui, start, title, key, current) {
@@ -179,21 +183,29 @@ impl App {
             }
         };
         header(x + 44., "TÍTULO", SortKey::Title);
-        if let Some((artist, album)) = columns {
-            header(artist, "ARTISTA", SortKey::Artist);
-            header(album, "ÁLBUM", SortKey::Album);
+        for &(field, start, width) in &layout.cells {
+            let mut clip = ui.new_child(UiBuilder::new().max_rect(rect(start, 135., width, 28.)));
+            clip.set_clip_rect(clip.max_rect().intersect(ui.clip_rect()));
+            if let Some(key) = field.sort() {
+                let title = if key == SortKey::Duration {
+                    String::new()
+                } else {
+                    field.label().to_uppercase()
+                };
+                if column(&clip, start + 3., &title, key, current) {
+                    selected = Some(Some(change(current, key)));
+                }
+            } else {
+                label(
+                    &clip,
+                    start + 3.,
+                    149.,
+                    &field.label().to_uppercase(),
+                    11.,
+                    MUTED,
+                );
+            }
         }
-        if rating {
-            header(
-                x + width - if dated { 161. } else { 100. },
-                "NOTA",
-                SortKey::Rating,
-            );
-        }
-        if dated {
-            header(x + width - 113., "INCLUSÃO", SortKey::Added);
-        }
-        header(x + width - 31., "", SortKey::Duration);
         if let Some(order) = selected {
             self.catalog.sort(order);
             return true;
