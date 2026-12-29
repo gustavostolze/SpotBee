@@ -1,0 +1,140 @@
+use super::library_repo::map_library_track;
+use crate::{Collection, Directory, Entry, LibraryTrack, Result};
+use rusqlite::{Connection, params};
+
+pub(crate) fn directory(
+    conn: &Connection,
+    kind: &Directory,
+    filter: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<(usize, Vec<Entry>)> {
+    let (sql, id) = match kind {
+        Directory::Artists => ("WITH credits AS (
+            SELECT primary_artist_id AS artist,id AS track,artwork_id AS art FROM tracks WHERE is_missing=0
+            UNION SELECT ta.artist_id,t.id,t.artwork_id FROM track_artists ta JOIN tracks t ON t.id=ta.track_id WHERE t.is_missing=0
+            UNION SELECT a.album_artist_id,t.id,t.artwork_id FROM albums a JOIN tracks t ON t.album_id=a.id WHERE t.is_missing=0)
+            SELECT ar.id,ar.name,printf('%d faixa(s)',count(*)),max(aw.cache_path),count(*) OVER()
+            FROM artists ar JOIN credits c ON c.artist=ar.id LEFT JOIN artwork aw ON aw.id=c.art
+            WHERE ?1=0 AND instr(lower(ar.name),lower(?2))>0
+            GROUP BY ar.id ORDER BY ar.name COLLATE NOCASE,ar.id LIMIT ?3 OFFSET ?4",0),
+        Directory::Discography(id) => ("SELECT al.id,al.title,
+            CASE WHEN al.album_artist_id=?1 THEN 'Discografia' ELSE 'Participação' END || ' · ' || coalesce(ar.name,'Sem artista'),
+            max(aw.cache_path),count(*) OVER()
+            FROM albums al JOIN tracks t ON t.album_id=al.id AND t.is_missing=0
+            LEFT JOIN artists ar ON ar.id=al.album_artist_id
+            LEFT JOIN artwork aw ON aw.id=coalesce(al.artwork_id,t.artwork_id)
+            WHERE (al.album_artist_id=?1 OR t.primary_artist_id=?1 OR EXISTS(
+                SELECT 1 FROM track_artists ta WHERE ta.track_id=t.id AND ta.artist_id=?1))
+            AND instr(lower(al.title),lower(?2))>0
+            GROUP BY al.id ORDER BY al.year DESC,al.title COLLATE NOCASE,al.id LIMIT ?3 OFFSET ?4",*id),
+    };
+    let mut count = 0;
+    let mut stmt = conn.prepare_cached(sql)?;
+    let entries = stmt
+        .query_map(params![id, filter, limit, offset], |r| {
+            count = r.get(4)?;
+            Ok(Entry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                cover: r.get::<_, Option<String>>(3)?.map(Into::into),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((count, entries))
+}
+
+// A lista e a captura da fila compartilham os mesmos predicados e desempates.
+macro_rules! collection_sql {
+    ($from:literal,$order:literal,$id:expr) => {
+        (
+            concat!(
+                "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
+           t.duration_ms,t.codec,t.is_missing,aw.cache_path,count(*) OVER() ",
+                $from,
+                " ORDER BY ",
+                $order,
+                " LIMIT ?3 OFFSET ?4"
+            ),
+            concat!(
+                "INSERT INTO active(position,track_id) SELECT row_number() OVER(ORDER BY ",
+                $order,
+                ")-1,t.id ",
+                $from
+            ),
+            $id,
+        )
+    };
+}
+
+fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
+    match source {
+        Collection::Tracks => collection_sql!(
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+             WHERE t.is_missing=0 AND ?1=0 AND instr(lower(t.title),lower(?2))>0",
+            "t.title COLLATE NOCASE,t.id",0),
+        Collection::Artist(id) => collection_sql!(
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+             WHERE t.is_missing=0 AND (t.primary_artist_id=?1 OR al.album_artist_id=?1 OR
+                EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id=t.id AND ta.artist_id=?1))
+             AND instr(lower(t.title),lower(?2))>0",
+            "t.title COLLATE NOCASE,t.id",*id),
+    }
+}
+
+pub(crate) fn page(
+    conn: &Connection,
+    source: &Collection,
+    filter: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<(usize, Vec<LibraryTrack>)> {
+    let (select, _, id) = sql(source);
+    let mut stmt = conn.prepare_cached(select)?;
+    let mut count = 0;
+    let rows = stmt
+        .query_map(params![id, filter, limit, offset], |r| {
+            count = r.get(12)?;
+            map_library_track(r)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((count, rows))
+}
+
+pub(crate) fn capture(conn: &Connection, source: &Collection, filter: &str) -> Result<usize> {
+    let (_, insert, id) = sql(source);
+    Ok(conn.execute(insert, params![id, filter])?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    fn sample() -> Database {
+        let db = Database::open_in_memory().unwrap();
+        db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+          INSERT INTO artists(id,name,normalized_name) VALUES(1,'Sol','sol'),(2,'Lua','lua');
+          INSERT INTO albums(id,title,normalized_key,album_artist_id) VALUES(1,'Céu','a',1),(2,'Céu','b',2);
+          INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,album_id,primary_artist_id,duration_ms,codec,added_at,updated_at)
+          VALUES(1,1,'a',1,1,'x',1,'Um',1,1,5,'wav',0,0),(2,1,'b',1,1,'y',1,'Dois',2,2,5,'wav',0,0);
+          INSERT INTO track_artists VALUES(2,1,'featuring',0),(2,1,'composer',1);").unwrap();
+        db
+    }
+
+    #[test]
+    fn creditos_nao_duplicam_faixas_e_separam_participacoes() {
+        let db = sample();
+        let conn = db.conn();
+        assert_eq!(directory(conn, &Directory::Artists, "", 1, 1).unwrap().0, 2);
+        let (_, albums) = directory(conn, &Directory::Discography(1), "", 10, 0).unwrap();
+        assert_eq!(albums.len(), 2);
+        assert!(albums[1].description.starts_with("Participação"));
+        let (count, items) = page(conn, &Collection::Artist(1), "", 1, 1).unwrap();
+        assert_eq!((count, items[0].track.id), (2, 1));
+    }
+}

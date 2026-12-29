@@ -12,7 +12,18 @@ pub(crate) struct ActiveQueue {
 }
 
 impl ActiveQueue {
+    #[cfg(test)]
     pub fn prepare(db: Database, query: Option<&str>, index: usize, expected: i64) -> Result<Self> {
+        Self::capture(db, &crate::Collection::Tracks, query, index, expected)
+    }
+
+    pub fn capture(
+        db: Database,
+        source: &crate::Collection,
+        query: Option<&str>,
+        index: usize,
+        expected: i64,
+    ) -> Result<Self> {
         let conn = db.conn();
         conn.execute_batch(
             "PRAGMA temp_store=FILE;
@@ -23,8 +34,12 @@ impl ActiveQueue {
             )",
         )?;
         let len = if let Some(query) = query {
-            let (_, _, insert, value) = library_repo::catalog_sql(query);
-            conn.execute(insert, [value])?
+            if matches!(source, crate::Collection::Tracks) {
+                let (_, _, insert, value) = library_repo::catalog_sql(query);
+                conn.execute(insert, [value])?
+            } else {
+                crate::db::browse::capture(conn, source, query)?
+            }
         } else {
             conn.execute(
                 "INSERT INTO active(position,track_id) VALUES(0,?1)",

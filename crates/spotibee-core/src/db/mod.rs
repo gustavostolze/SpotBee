@@ -1,3 +1,4 @@
+pub(crate) mod browse;
 pub mod library_repo;
 pub mod migrations;
 pub mod queue_repo;

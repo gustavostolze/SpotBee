@@ -671,7 +671,7 @@ pub fn track_page(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
+pub(crate) fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
         track: map_track_summary(row)?,
         artwork_cache_path: row.get::<_, Option<String>>(11)?.map(PathBuf::from),

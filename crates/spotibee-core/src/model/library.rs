@@ -76,3 +76,24 @@ pub struct ScanReport {
     pub first_error: Option<String>,
     pub elapsed: Duration,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Collection {
+    #[default]
+    Tracks,
+    Artist(i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Directory {
+    Artists,
+    Discography(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub cover: Option<PathBuf>,
+}

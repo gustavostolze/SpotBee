@@ -10,6 +10,7 @@ use crate::model::{
     ScanReport, TrackDetail, TrackSummary,
 };
 use crate::scanner::{LibraryScanner, ScanOptions};
+use crate::{Collection, Directory, Entry, db::browse};
 
 /// Fachada pública de biblioteca do `spotibee-core`.
 /// Todas as UIs (CLI, Desktop, Android) devem consultar e mutar a biblioteca exclusivamente por aqui.
@@ -102,6 +103,26 @@ impl LibraryService {
             *ranking = Some((fts, version));
         }
         Ok(true)
+    }
+
+    pub fn directory_page(
+        &self,
+        kind: &Directory,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<Entry>)> {
+        browse::directory(self.db.conn(), kind, filter, limit, offset)
+    }
+
+    pub fn collection_page(
+        &self,
+        source: &Collection,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(usize, Vec<LibraryTrack>)> {
+        browse::page(self.db.conn(), source, filter, limit, offset)
     }
 
     /// Obtém resumo de uma faixa pelo ID.

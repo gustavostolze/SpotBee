@@ -1,3 +1,4 @@
+mod browse;
 mod icons;
 mod panels;
 pub(super) use panels::Panels;
@@ -113,11 +114,22 @@ impl App {
             label(ui, 59., 91., "BIBLIOTECA", 12., MUTED);
         }
         let music = rect(12., 124., left - 24., 41.);
-        ui.painter()
-            .rect_filled(music, 8., Color32::from_rgb(59, 49, 32));
+        let music_active = self.catalog.view.directory.is_none()
+            && self.catalog.view.source == spotibee_core::Collection::Tracks;
+        if music_active {
+            ui.painter()
+                .rect_filled(music, 8., Color32::from_rgb(59, 49, 32));
+        }
         icon(ui, Icon::Notes, rect(24., 133., 23., 23.));
         if expanded {
-            label(ui, 59., 144., "Músicas", 15., GOLD);
+            label(
+                ui,
+                59.,
+                144.,
+                "Músicas",
+                15.,
+                if music_active { GOLD } else { SUB },
+            );
         }
         let response = hit(ui, music, "music").on_hover_text("Músicas");
         focus_outline(ui, &response, music);
@@ -138,9 +150,10 @@ impl App {
             }
         }
         icon(ui, Icon::Folder, rect(24., 179., 23., 23.));
+        self.destinations(ui, left);
         if !expanded {
             if !self.import.status.is_empty() {
-                let report = area.translate(vec2(0., 46.));
+                let report = area.translate(vec2(0., 92.));
                 label(
                     ui,
                     31.,
@@ -163,13 +176,13 @@ impl App {
             SUB,
         );
         if !self.import.status.is_empty() {
-            label(ui, 24., 258., "IMPORTAÇÃO", 12., MUTED);
+            label(ui, 24., 304., "IMPORTAÇÃO", 12., MUTED);
             let color = if self.import.warning {
                 Color32::LIGHT_RED
             } else {
                 SUB
             };
-            let region = rect(24., 278., left - 46., h - 300.);
+            let region = rect(24., 324., left - 46., (h - 346.).max(0.));
             let text = ui.painter().layout(
                 self.import.status.clone(),
                 FontId::proportional(14.),
@@ -349,15 +362,32 @@ impl App {
             self.catalog.refresh(Duration::from_millis(100));
             ui.ctx().request_repaint();
         }
+        if self.catalog.view.directory.is_some() {
+            self.directory(ui, x, width, h);
+            return;
+        }
         let searching = !self.catalog.view.query.trim().is_empty();
-        label(
-            ui,
-            x,
-            103.,
-            if searching { "Resultados" } else { "Músicas" },
-            27.,
-            WHITE,
-        );
+        let title = if !self.catalog.view.title.is_empty() {
+            self.catalog.view.title.as_str()
+        } else if searching {
+            "Resultados"
+        } else {
+            "Músicas"
+        };
+        cell(ui, x, x + width - 112., 103., title, 25., WHITE);
+        if let spotibee_core::Collection::Artist(id) = self.catalog.view.source {
+            let area = rect(x + width - 105., 70., 105., 22.);
+            if hit(ui, area, "discography").clicked() {
+                self.catalog.visit(crate::catalog::View {
+                    title: self.catalog.view.title.clone(),
+                    directory: Some(spotibee_core::Directory::Discography(id)),
+                    ..Default::default()
+                });
+                ui.ctx().request_repaint();
+                return;
+            }
+            label(ui, area.left(), area.center().y, "Discografia", 13., GOLD);
+        }
         let count = self.catalog.count();
         let count_text = match count {
             0 if self.catalog.loading() => "Consultando…".to_owned(),

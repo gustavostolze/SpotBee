@@ -3,7 +3,8 @@ pub mod playback;
 pub mod track;
 
 pub use library::{
-    Artwork, LibraryRoot, ListTracksFilter, PlaylistSummary, ScanProgress, ScanReport,
+    Artwork, Collection, Directory, Entry, LibraryRoot, ListTracksFilter, PlaylistSummary,
+    ScanProgress, ScanReport,
 };
 pub use playback::{
     Occurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, QueueItem, RepeatMode,

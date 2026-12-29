@@ -4,13 +4,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context};
-use spotibee_core::{AppConfig, LibraryService, LibraryTrack, Result, TrackDetail};
+use spotibee_core::{
+    AppConfig, Collection, Directory, Entry, LibraryService, LibraryTrack, Result, TrackDetail,
+};
 
 const PAGE: usize = 256;
 
 enum Request {
     Page {
         query: String,
+        directory: Option<Directory>,
+        source: Collection,
         offset: usize,
         count: Option<usize>,
     },
@@ -32,15 +36,36 @@ struct Page {
     count: usize,
     offset: usize,
     rows: Vec<LibraryTrack>,
+    entries: Vec<Entry>,
 }
 
 impl Page {
     fn read(
         library: &LibraryService,
         query: &str,
+        directory: Option<&Directory>,
+        source: &Collection,
         offset: usize,
         count: Option<usize>,
     ) -> Result<Self> {
+        if let Some(kind) = directory {
+            let (count, entries) = library.directory_page(kind, query, PAGE, offset)?;
+            return Ok(Self {
+                count,
+                offset,
+                entries,
+                ..Default::default()
+            });
+        }
+        if !matches!(source, Collection::Tracks) {
+            let (count, rows) = library.collection_page(source, query, PAGE, offset)?;
+            return Ok(Self {
+                count,
+                offset,
+                rows,
+                ..Default::default()
+            });
+        }
         let rows = library.track_page(query, PAGE, offset)?;
         let count = match count {
             Some(n) => n,
@@ -51,11 +76,12 @@ impl Page {
             count,
             offset,
             rows,
+            ..Default::default()
         })
     }
 
     fn needs_page(&self, visible: Range<usize>) -> Option<usize> {
-        let end = self.offset + self.rows.len();
+        let end = self.offset + self.rows.len().max(self.entries.len());
         let near_start = self.offset > 0 && visible.start < self.offset + PAGE / 8;
         let near_end = end < self.count && visible.end + PAGE / 8 > end;
         if near_start || near_end {
@@ -71,6 +97,9 @@ impl Page {
 
 #[derive(Default, Clone)]
 pub struct View {
+    pub title: String,
+    pub directory: Option<Directory>,
+    pub source: Collection,
     pub query: String,
     pub selected: Option<(usize, spotibee_core::TrackSummary)>,
     pub scroll: f32,
@@ -120,11 +149,22 @@ impl Catalog {
                     match request {
                         Request::Page {
                             query,
+                            directory,
+                            source,
                             offset,
                             count,
                         } => {
-                            let result = Page::read(&library, &query, offset, count);
-                            let prepare = offset == 0
+                            let result = Page::read(
+                                &library,
+                                &query,
+                                directory.as_ref(),
+                                &source,
+                                offset,
+                                count,
+                            );
+                            let prepare = directory.is_none()
+                                && source == Collection::Tracks
+                                && offset == 0
                                 && !query.trim().is_empty()
                                 && result.as_ref().is_ok_and(|page| page.count > PAGE);
                             send(Reply::Page(result));
@@ -177,6 +217,10 @@ impl Catalog {
 
     pub fn loading(&self) -> bool {
         self.refresh_at.is_some() || self.pending.is_some()
+    }
+
+    pub fn entry(&self, index: usize) -> Option<&Entry> {
+        self.page.entries.get(index.checked_sub(self.page.offset)?)
     }
 
     pub fn row(&self, index: usize) -> Option<&LibraryTrack> {
@@ -252,6 +296,8 @@ impl Catalog {
             self.pending = Some(self.revision);
             self.send(Request::Page {
                 query: self.view.query.clone(),
+                directory: self.view.directory.clone(),
+                source: self.view.source.clone(),
                 offset,
                 count: Some(self.count()),
             });
@@ -300,6 +346,8 @@ impl Catalog {
                 self.pending = Some(self.revision);
                 self.send(Request::Page {
                     query: self.view.query.clone(),
+                    directory: self.view.directory.clone(),
+                    source: self.view.source.clone(),
                     offset: 0,
                     count: None,
                 });
@@ -336,7 +384,7 @@ mod tests {
         catalog.poll(&ctx);
         assert_eq!(catalog.count(), 0);
         assert!(
-            matches!(input.try_recv(), Ok(Request::Page { query, offset: 0, count: None }) if query == "abc")
+            matches!(input.try_recv(), Ok(Request::Page { query, offset: 0, count: None,.. }) if query == "abc")
         );
         output.send(Reply::Page(Ok(Page::default()))).unwrap();
         catalog.poll(&ctx);
@@ -371,6 +419,7 @@ mod tests {
                 rows: vec![row],
                 offset: 0,
                 count: 100_000,
+                ..Default::default()
             })))
             .unwrap();
         catalog.poll(&ctx);
@@ -380,6 +429,7 @@ mod tests {
                 offset: 94900,
                 count: 100_000,
                 rows: vec![],
+                ..Default::default()
             })))
             .unwrap();
         catalog.poll(&ctx);

@@ -266,12 +266,13 @@ impl PlayerController {
     pub fn play_catalog(
         &self,
         config: AppConfig,
+        source: crate::Collection,
         query: String,
         track: TrackSummary,
         index: usize,
         total: usize,
     ) -> Result<()> {
-        self.start_catalog(config, Some(query), track, index, total)
+        self.start_catalog(config, Some((source, query)), track, index, total)
     }
 
     pub fn stage_track(&self, config: AppConfig, track: TrackSummary) -> Result<()> {
@@ -281,7 +282,7 @@ impl PlayerController {
     fn start_catalog(
         &self,
         config: AppConfig,
-        query: Option<String>,
+        query: Option<(crate::Collection, String)>,
         track: TrackSummary,
         index: usize,
         total: usize,
@@ -291,8 +292,12 @@ impl PlayerController {
         let output = self.cmd_tx.clone();
         let expected = track.id;
         self.read_queue(Box::new(move || {
-            let mut source = Database::open(config.db_path())
-                .and_then(|db| ActiveQueue::prepare(db, query.as_deref(), index, expected));
+            let mut source = Database::open(config.db_path()).and_then(|db| match query {
+                Some((source, query)) => {
+                    ActiveQueue::capture(db, &source, Some(&query), index, expected)
+                }
+                None => ActiveQueue::capture(db, &crate::Collection::Tracks, None, index, expected),
+            });
             for request in input {
                 let reply = match request {
                     QueueRequest::Restore(index, _) => {
