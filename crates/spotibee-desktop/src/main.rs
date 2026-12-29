@@ -55,6 +55,7 @@ fn main() -> eframe::Result {
                 player: Player::new(cc.egui_ctx.clone())?,
                 import: Import::default(),
                 wheel: ui::Wheel::default(),
+                panels: ui::Panels::default(),
                 config,
             }))
         }),
@@ -68,6 +69,7 @@ struct App {
     player: Player,
     import: Import,
     wheel: ui::Wheel,
+    panels: ui::Panels,
 }
 
 impl eframe::App for App {

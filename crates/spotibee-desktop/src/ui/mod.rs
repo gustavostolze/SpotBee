@@ -1,4 +1,6 @@
 mod icons;
+mod panels;
+pub(super) use panels::Panels;
 mod rows;
 mod shortcuts;
 mod transport;
@@ -86,20 +88,19 @@ impl App {
     pub(super) fn draw(&mut self, ui: &mut Ui) {
         let w = ui.max_rect().width();
         let h = ui.max_rect().height() - transport::height(w);
-        let left = if w >= 1080. { LEFT } else { RAIL };
-        let right = if w >= 1280. { RIGHT } else { 0. };
         ui.painter().rect_filled(ui.max_rect(), 0., BG);
         let keyboard = shortcuts::Keyboard::before_widgets(ui.ctx(), self.import.choosing_folder());
-        self.nav(ui, h, left);
-        if right > 0. {
-            self.now(ui, w, h);
-        }
-        self.library(ui, left, w - right, h, keyboard.list_key(ui.ctx()));
+        let layout = self.panels.layout(ui, w, h);
+        self.library(
+            ui,
+            layout.left,
+            w - layout.right,
+            h,
+            keyboard.list_key(ui.ctx()),
+        );
+        self.draw_panels(ui, w, h, layout);
         self.controls(ui, w, h);
         self.shortcuts(ui, keyboard);
-        for x in [left, w - right] {
-            ui.painter().rect_filled(rect(x, 0., 1., h), 0., LINE);
-        }
     }
 
     fn nav(&mut self, ui: &mut Ui, h: f32, left: f32) {
@@ -108,7 +109,7 @@ impl App {
         let expanded = left > RAIL;
         if expanded {
             label(ui, 63., 39., "Spotibee", 25., WHITE);
-            label(ui, 24., 104., "BIBLIOTECA", 12., MUTED);
+            label(ui, 59., 91., "BIBLIOTECA", 12., MUTED);
         }
         let music = rect(12., 124., left - 24., 41.);
         ui.painter()
@@ -183,10 +184,10 @@ impl App {
         }
     }
 
-    fn now(&mut self, ui: &Ui, w: f32, h: f32) {
-        let x = w - RIGHT;
+    fn now(&mut self, ui: &Ui, w: f32, h: f32, right: f32) {
+        let x = w - right;
         let left = x + 22.;
-        ui.painter().rect_filled(rect(x, 0., RIGHT, h), 0., PANEL);
+        ui.painter().rect_filled(rect(x, 0., right, h), 0., PANEL);
         let snapshot = &self.player.snapshot;
         let caption = match snapshot.status {
             PlaybackStatus::Playing => "Tocando agora",
@@ -194,21 +195,30 @@ impl App {
             PlaybackStatus::Stopped => "Reprodução",
         };
         label(ui, left, 40., caption, 18., WHITE);
-        icon(ui, Icon::Bars, rect(w - 46., 28., 23., 23.));
-        let size = (RIGHT - 44.).min(h - 325.).max(80.);
+
+        let size = (right - 44.).min(h - 325.).max(80.);
         let detail = self.catalog.detail.as_deref();
         cover(
             ui,
             &mut self.artwork,
             detail.and_then(|d| d.artwork_cache_path.as_deref()),
-            rect(x + (RIGHT - size) / 2., 76., size, size),
+            rect(x + (right - size) / 2., 76., size, size),
         );
         let y = 76. + size;
         let Some(track) = &snapshot.current_track else {
-            label(ui, left, y + 34., "Nenhuma faixa selecionada", 16., SUB);
-            label(
+            cell(
                 ui,
                 left,
+                w - 12.,
+                y + 34.,
+                "Nenhuma faixa selecionada",
+                16.,
+                SUB,
+            );
+            cell(
+                ui,
+                left,
+                w - 12.,
                 y + 60.,
                 "Use o Play ou dê dois cliques.",
                 14.,
@@ -227,7 +237,7 @@ impl App {
             MUTED,
         );
         ui.painter()
-            .rect_filled(rect(left, y + 86., RIGHT - 44., 1.), 0., LINE);
+            .rect_filled(rect(left, y + 86., right - 44., 1.), 0., LINE);
         let mut row = y + 116.;
         let mut field = |title: &str, value: &str| {
             if row + 22. < h {
@@ -264,7 +274,17 @@ impl App {
     fn library(&mut self, ui: &mut Ui, left: f32, w: f32, h: f32, key: Option<Key>) {
         let x = left + 24.;
         let width = w - left - 48.;
-        let field = rect(x, 22., width, 38.);
+        let field = rect(
+            x,
+            22.,
+            width
+                - if self.panels.right_reserved() {
+                    0.
+                } else {
+                    44.
+                },
+            38.,
+        );
         ui.painter()
             .rect_filled(field, 8., Color32::from_rgb(36, 37, 44));
         icon(ui, Icon::Search, rect(x + 12., 31., 20., 20.));
@@ -273,7 +293,7 @@ impl App {
             TextEdit::singleline(&mut self.catalog.query)
                 .font(FontId::proportional(15.))
                 .hint_text(
-                    RichText::new(if width < 380. {
+                    RichText::new(if field.width() < 380. {
                         "Buscar na biblioteca"
                     } else {
                         "Buscar músicas, artistas ou álbuns"
