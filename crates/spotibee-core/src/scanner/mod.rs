@@ -490,6 +490,27 @@ mod tests {
     }
 
     #[test]
+    fn atualiza_raizes_sem_podar_e_isola_raiz_desconectada() {
+        let dir = tempdir().unwrap();
+        let mut lib = crate::LibraryService::open_in_memory(dir.path().join("cache")).unwrap();
+        for folder in ["a", "b"] {
+            let path = dir.path().join(folder);
+            fs::create_dir(&path).unwrap();
+            write_test_wav(&path.join("original.wav"), 440., 0.2);
+            lib.scan_directory(&path, ScanOptions::default(), |_| {})
+                .unwrap();
+        }
+        fs::rename(dir.path().join("a"), dir.path().join("offline")).unwrap();
+        fs::remove_file(dir.path().join("b/original.wav")).unwrap();
+        write_test_wav(&dir.path().join("b/nova.wav"), 880., 0.2);
+        let r = lib.refresh_roots(|_| {}).unwrap();
+        assert_eq!((r.failed, r.added, r.missing, r.pruned), (1, 1, 1, 0));
+        assert_eq!(lib.count_tracks("").unwrap(), 2);
+        assert!(lib.get_track_summary(2).unwrap().unwrap().is_missing);
+        assert_eq!(lib.refresh_roots(|_| {}).unwrap().unchanged, 1);
+    }
+
+    #[test]
     fn impede_scans_simultaneos_da_mesma_raiz_e_libera_ao_terminar() {
         let dir = tempdir().unwrap();
         let music = dir.path().join("music");

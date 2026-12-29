@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.9.4 concluída. A próxima entrega é a **2.10.1**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.10.1 concluída. A próxima entrega é a **2.10.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -386,7 +386,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 
 #### 2.10 — Integração e estabilização
 
-- [ ] **2.10.1** Atualizar incrementalmente em segundo plano ao abrir e com F5.
+- [x] **2.10.1** Atualizar incrementalmente em segundo plano ao abrir e com F5.
 - [ ] **2.10.2** Integrar bandeja, instância ativa, fechamento configurável e saída explícita.
 - [ ] **2.10.3** Integrar MPRIS no Linux.
 - [ ] **2.10.4** Integrar SMTC no Windows.
@@ -395,6 +395,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **Aceite.** Controles do sistema refletem o mesmo player. Varredura incompleta protege o catálogo. Fechar nunca deixa a aplicação inacessível. Validar execução nativa em Linux e Windows.
 
 **Riscos e testes.** Exercitar scan concorrente, desligamento, ausência de bandeja e dispositivos de áudio. Ouvir os formatos suportados e o seek em MP3. Registrar inicialização, CPU, memória de fila e capas, rolagem e uso prolongado em bibliotecas representativas.
+
+**2.10.1 concluída** — Varredura incremental por raiz, sem prune e com exclusão mútua. Testados desconexão, falha parcial, concorrência e encerramento. Xvfb detectou a faixa 401 ao abrir e a 402 por F5. A lista manteve a rolagem e o áudio sintético avançou de 1 a 3 segundos. Formatação, Clippy e 109 testes passaram no Linux.
 
 #### Ideias futuras sem etapa definida
 
@@ -427,4 +429,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.10.1.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Atualizar incrementalmente em segundo plano ao abrir e com F5.
+**Próximo passo previsto · 2.10.2.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Integrar bandeja, instância ativa, fechamento configurável e saída explícita.

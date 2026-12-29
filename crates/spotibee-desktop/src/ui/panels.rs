@@ -311,6 +311,7 @@ impl App {
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
             ui.menu_button("Atalhos", |ui| {
                 for hint in [
+                    "F5 · Atualizar biblioteca",
                     "Ctrl+K · Buscar na biblioteca",
                     "Ctrl+F · Filtrar coleção",
                     "Espaço · Reproduzir ou pausar",

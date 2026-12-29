@@ -69,6 +69,60 @@ impl LibraryService {
         LibraryScanner::new(&mut self.db, &self.artwork_cache_dir).scan(path, options, on_progress)
     }
 
+    /// Atualiza uma raiz por vez. Uma raiz desconectada não interrompe as demais.
+    /// O relatório agregado usa root_id zero e nunca solicita exclusões.
+    pub fn refresh_roots(&mut self, mut progress: impl FnMut(ScanProgress)) -> Result<ScanReport> {
+        use rusqlite::OptionalExtension;
+        let started = std::time::Instant::now();
+        let mut total = ScanReport::default();
+        let last: i64 =
+            self.db
+                .conn()
+                .query_row("SELECT coalesce(max(id),0) FROM library_roots", [], |r| {
+                    r.get(0)
+                })?;
+        let mut cursor = 0i64;
+        while let Some((id, path)) = self
+            .db
+            .conn()
+            .query_row(
+                "SELECT id,path FROM library_roots WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1",
+                [cursor, last],
+                |r| Ok((r.get::<_, i64>(0)?, PathBuf::from(r.get::<_, String>(1)?))),
+            )
+            .optional()?
+        {
+            cursor = id;
+            let report = self.scan_directory(&path, ScanOptions { prune: false }, |mut p| {
+                p.scanned_files += total.scanned_files;
+                progress(p);
+            });
+            match report {
+                Ok(r) => {
+                    total.scanned_files += r.scanned_files;
+                    total.added += r.added;
+                    total.moved += r.moved;
+                    total.updated += r.updated;
+                    total.unchanged += r.unchanged;
+                    total.failed += r.failed;
+                    total.missing += r.missing;
+                    if total.first_error.is_none() {
+                        total.first_error = r.first_error;
+                    }
+                }
+                Err(err) => {
+                    total.failed += 1;
+                    total
+                        .first_error
+                        .get_or_insert_with(|| format!("{} · {err}", path.display()));
+                    tracing::warn!(root_id=id,error=%err,"Raiz não atualizada");
+                }
+            }
+        }
+        total.elapsed = started.elapsed();
+        Ok(total)
+    }
+
     /// Lista faixas da biblioteca com filtros opcionais e paginação.
     pub fn list_tracks(&self, filter: &ListTracksFilter) -> Result<Vec<TrackSummary>> {
         library_repo::list_tracks(self.db.conn(), filter)

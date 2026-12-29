@@ -9,7 +9,6 @@ mod playlists;
 mod ui;
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use clap::Parser;
 use eframe::egui::{self, ViewportBuilder};
@@ -54,11 +53,13 @@ fn main() -> eframe::Result {
             let panels = ui::Panels::load(config.db_path());
             let mut catalog = Catalog::new(config.clone(), cc.egui_ctx.clone())?;
             catalog.recursive = panels.recursive;
+            let mut import = Import::default();
+            import.refresh(config.clone(), cc.egui_ctx.clone());
             Ok(Box::new(App {
                 catalog,
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
                 player: Player::new(cc.egui_ctx.clone(), config.clone())?,
-                import: Import::default(),
+                import,
                 wheel: ui::Wheel::default(),
                 panels,
                 config,
@@ -97,7 +98,8 @@ impl eframe::App for App {
         if self.import.poll() {
             self.catalog.home_task(home::Task::Load);
             self.artwork.retry_failures();
-            self.catalog.refresh(Duration::ZERO);
+            self.catalog.refresh_in_place();
+            self.catalog.tree_page(0);
             if let Some(track) = &self.player.snapshot.current_track {
                 self.catalog.show_detail(track.id, false);
             }

@@ -117,6 +117,11 @@ impl App {
         let h = ui.max_rect().height() - transport::height(w);
         ui.painter().rect_filled(ui.max_rect(), 0., BG);
         let keyboard = shortcuts::Keyboard::before_widgets(ui.ctx(), self.import.choosing_folder());
+        if !shortcuts::overlay_open(ui.ctx())
+            && ui.input_mut(|i| i.focused && i.consume_key(Modifiers::NONE, Key::F5))
+        {
+            self.import.refresh(self.config.clone(), ui.ctx().clone());
+        }
         let layout = self.panels.layout(ui, w, h);
         self.library(
             ui,

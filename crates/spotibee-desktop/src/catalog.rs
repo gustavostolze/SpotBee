@@ -508,7 +508,7 @@ impl Catalog {
         }
     }
 
-    fn refresh_in_place(&mut self) {
+    pub fn refresh_in_place(&mut self) {
         let scroll = self.view.scroll;
         self.refresh(Duration::ZERO);
         self.view.scroll = scroll;

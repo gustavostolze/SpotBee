@@ -60,14 +60,20 @@ impl Import {
         }
     }
 
-    fn scan(&mut self, folder: std::path::PathBuf, config: AppConfig, ctx: Context) {
+    pub fn refresh(&mut self, config: AppConfig, ctx: Context) {
+        if !self.busy() && !self.closing {
+            self.scan(None, config, ctx);
+        }
+    }
+
+    fn scan(&mut self, folder: Option<std::path::PathBuf>, config: AppConfig, ctx: Context) {
         let (tx, events) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("spotibee-scan".into())
             .spawn(move || {
                 let mut last = Instant::now();
                 let result = LibraryService::open(&config).and_then(|mut library| {
-                    library.scan_directory(&folder, ScanOptions::default(), |progress| {
+                    let progress = |progress: ScanProgress| {
                         if progress.scanned_files == 1
                             || last.elapsed() >= Duration::from_millis(100)
                         {
@@ -75,7 +81,13 @@ impl Import {
                             ctx.request_repaint();
                             last = Instant::now();
                         }
-                    })
+                    };
+                    match folder {
+                        Some(path) => {
+                            library.scan_directory(&path, ScanOptions::default(), progress)
+                        }
+                        None => library.refresh_roots(progress),
+                    }
                 });
                 let _ = tx.send(Event::Finished(result));
                 ctx.request_repaint();
@@ -138,13 +150,22 @@ impl Import {
                     self.status.clear();
                     self.events = None;
                     if let Some(folder) = folder {
-                        self.scan(folder, config, ctx);
+                        self.scan(Some(folder), config, ctx);
                     }
                     return false;
                 }
                 Ok(Event::Finished(result)) => {
                     self.events = None;
                     match result {
+                        Ok(r)
+                            if r.root_id == 0
+                                && r.scanned_files == 0
+                                && r.failed == 0
+                                && r.missing == 0 =>
+                        {
+                            self.status.clear();
+                            self.warning = false;
+                        }
                         Ok(r) => {
                             self.warning = r.failed > 0;
                             self.status = format!(
@@ -156,13 +177,14 @@ impl Import {
                             );
                             if self.warning {
                                 self.status.push_str(&format!(
-                                    "\nFalhas de leitura: {}\nNenhuma faixa marcada como ausente.",
+                                    "\nFalhas de leitura: {}\nRaízes incompletas foram protegidas.",
                                     r.failed
                                 ));
                                 if let Some(error) = r.first_error {
                                     self.status.push_str(&format!("\n{error}"));
                                 }
-                            } else if r.missing > 0 {
+                            }
+                            if r.missing > 0 {
                                 self.status.push_str(&format!("\n{} ausentes", r.missing));
                             }
                         }
