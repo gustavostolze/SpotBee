@@ -159,6 +159,9 @@ impl View {
             let key = match self.source {
                 Collection::Playlist(_) => return None,
                 Collection::Album(_) => SortKey::Disc,
+                Collection::Rated => SortKey::Rating,
+                Collection::RecentlyPlayed => SortKey::LastPlayed,
+                Collection::TopTracks => SortKey::Plays,
                 Collection::Favorites => SortKey::Added,
                 Collection::Tracks if self.query.chars().any(char::is_alphanumeric) => {
                     SortKey::Relevance
@@ -167,7 +170,10 @@ impl View {
             };
             Some(TrackOrder {
                 key,
-                descending: key == SortKey::Added,
+                descending: matches!(
+                    key,
+                    SortKey::Added | SortKey::Rating | SortKey::LastPlayed | SortKey::Plays
+                ),
             })
         })
     }
@@ -501,6 +507,9 @@ impl Catalog {
                     Err(e) => self.warning = Some(e.to_string()),
                 },
                 Reply::Rated(id, rating) => {
+                    if self.view.home {
+                        self.home_task(crate::home::Task::Load);
+                    }
                     for item in &mut self.page.rows {
                         if item.track.id == id {
                             item.rating = rating;

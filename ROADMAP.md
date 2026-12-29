@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.8.2 concluída. A próxima entrega é a **2.8.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.8.3 concluída. A próxima entrega é a **2.8.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -350,7 +350,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 
 - [x] **2.8.1** Criar consultas limitadas por seção e cache intermediário para cards.
 - [x] **2.8.2** Abrir na Home com filtros, atalhos híbridos e seções recentes.
-- [ ] **2.8.3** Integrar continuidade, estatísticas e avaliações conforme os dados disponíveis.
+- [x] **2.8.3** Integrar continuidade, estatísticas e avaliações conforme os dados disponíveis.
 - [ ] **2.8.4** Adaptar grades e seções, implementar Mostrar tudo e orientar a primeira importação.
 
 **Aceite.** A Home abre sem reprodução automática. Fixados não se repetem nos espaços automáticos. Seções vazias somem. Mostrar tudo abre a coleção paginada e Voltar restaura a posição.
@@ -360,6 +360,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.8.1 concluída** — Migração 0009 com índices parciais e plano verificado. Três consultas de oito destaques sobre 100 mil faixas em memória levaram 7,16 ms na primeira execução e 6,79 ms na seguinte em release. Cache independente de 32 cards de 192 px limitado a 4,5 MiB de pixels RGBA. Testados nulos, ausentes, paginação, JPEG e descarte. Formatação, Clippy e 94 testes passaram no Linux.
 
 **2.8.2 concluída** — Migração 0010 separa fixação e recência por identidade. A marca Spotibee retorna ao início. Xvfb confirmou abertura sem áudio, filtros, menu de fixação, arraste, Play e abertura da playlist. Corrigida colisão de IDs entre seções. Testados oito atalhos, deduplicação e remoção de Favoritas dos atalhos. Formatação, Clippy e 96 testes passaram no Linux.
+
+**2.8.3 concluída** — Xvfb confirmou retomada pelo card sem trocar de fila, contagens por artista e atualização de 4,5 acima de zero pelo painel. Teste com catálogo vazio não criou estatísticas artificiais. Formatação, Clippy e 97 testes passaram no Linux.
 
 #### 2.9 — Personalização e refinamento
 
@@ -415,4 +417,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.8.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Integrar continuidade, estatísticas e avaliações conforme os dados disponíveis.
+**Próximo passo previsto · 2.8.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Adaptar grades e seções, implementar Mostrar tudo e orientar a primeira importação.

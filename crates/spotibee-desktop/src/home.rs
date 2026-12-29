@@ -102,6 +102,9 @@ impl Home {
             "Álbuns adicionados recentemente",
             Directory::RecentAlbums,
         )?;
+        home.tracks(lib, "Mais reproduzidas", Collection::TopTracks)?;
+        home.directory(lib, "Artistas mais ouvidos", Directory::TopArtists)?;
+        home.tracks(lib, "Mais bem avaliadas", Collection::Rated)?;
         home.directory(lib, "Artistas", Directory::Artists)?;
         home.directory(lib, "Pastas", Directory::Roots)?;
         Ok(home)
@@ -121,7 +124,14 @@ impl Home {
                 entry: Entry {
                     id: row.track.id,
                     name: row.track.title,
-                    description: row.track.artist.unwrap_or_default(),
+                    description: if source == Collection::Rated {
+                        let stars = (f32::from(row.rating.unwrap_or_default()) / 20.)
+                            .to_string()
+                            .replace('.', ",");
+                        format!("{stars}/5 · {}", row.track.artist.unwrap_or_default())
+                    } else {
+                        row.track.artist.unwrap_or_default()
+                    },
                     cover: row.artwork_cache_path,
                 },
                 source: source.clone(),
@@ -174,5 +184,21 @@ impl Home {
             cards,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sem_reproducao_ou_notas_nao_ha_destaques_artificiais() {
+        let lib = LibraryService::open_in_memory(Default::default()).unwrap();
+        let home = Home::read(&lib).unwrap();
+        assert!(home.empty);
+        assert!(home.sections.iter().all(|s| s.cards.is_empty()));
+        assert_eq!(home.sections[3].label, "Mais reproduzidas");
+        assert_eq!(home.sections[4].directory, Some(Directory::TopArtists));
+        assert_eq!(home.sections[5].label, "Mais bem avaliadas");
     }
 }

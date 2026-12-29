@@ -131,6 +131,71 @@ fn card(
     action
 }
 
+fn resume(
+    ui: &mut Ui,
+    art: &mut Artwork,
+    track: &spotibee_core::TrackSummary,
+    path: Option<&Path>,
+    ms: u64,
+    width: f32,
+) -> bool {
+    ui.add_space(12.);
+    ui.label(
+        RichText::new("Continue de onde parou")
+            .strong()
+            .size(20.)
+            .color(WHITE),
+    );
+    let (_, area) = ui.allocate_space(vec2(width, 72.));
+    let r = hit(ui, area, "resume_home").on_hover_text("Retomar reprodução");
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Retomar reprodução"));
+    ui.painter()
+        .rect_filled(area, 8., if r.hovered() { LINE } else { PANEL });
+    focus_outline(ui, &r, area);
+    let x = area.left();
+    let y = area.center().y;
+    cover(ui, art, path, rect(x + 8., y - 28., 56., 56.));
+    cell(
+        ui,
+        x + 78.,
+        area.right() - 64.,
+        y - 14.,
+        &track.title,
+        16.,
+        WHITE,
+    );
+    cell(
+        ui,
+        x + 78.,
+        area.right() - 64.,
+        y + 6.,
+        &format!(
+            "{} / {}   ·   {}",
+            clock(ms),
+            clock(track.duration_ms),
+            track.artist.as_deref().unwrap_or_default()
+        ),
+        13.,
+        SUB,
+    );
+    let progress = (ms as f32 / track.duration_ms.max(1) as f32).min(1.);
+    let bar = rect(x + 78., y + 23., width - 142., 3.);
+    ui.painter().rect_filled(bar, 2., MUTED);
+    ui.painter().rect_filled(
+        rect(bar.left(), bar.top(), progress * bar.width(), 3.),
+        2.,
+        GOLD,
+    );
+    let center = pos2(area.right() - 32., y);
+    ui.painter().circle_filled(center, 19., GOLD);
+    icon(
+        ui,
+        Icon::Play,
+        Rect::from_center_size(center, Vec2::splat(20.)),
+    );
+    r.clicked()
+}
+
 fn filter(kind: Option<&Directory>) -> usize {
     match kind {
         Some(Directory::RecentPlaylists) => 1,
@@ -226,6 +291,7 @@ impl App {
         }
         let selected = self.catalog.view.filter;
         let home = &self.catalog.home;
+        let mut restart = false;
         let mut choice = None;
         let output = scroll.show(&mut list, |ui| {
             if let Some(msg) = self
@@ -266,6 +332,24 @@ impl App {
                 index += 1;
             }
             ui.add_space(index.div_ceil(columns) as f32 * 62.);
+            let snapshot = &self.player.snapshot;
+            if selected == 0
+                && snapshot.status == PlaybackStatus::Paused
+                && let Some(track) = &snapshot.current_track
+                && !track.is_missing
+            {
+                restart = resume(
+                    ui,
+                    &mut self.artwork,
+                    track,
+                    self.catalog
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.artwork_cache_path.as_deref()),
+                    snapshot.position_ms,
+                    width,
+                );
+            }
             for section in &home.sections {
                 let kind = filter(section.directory.as_ref());
                 if section.cards.is_empty()
@@ -300,6 +384,9 @@ impl App {
             ui.add_space(15.);
         });
         self.catalog.view.scroll = output.state.clamped_offset().y;
+        if restart {
+            self.player.command(self.player.controller.resume());
+        }
         if let Some((item, action)) = choice {
             match action {
                 Click::Pin => self
