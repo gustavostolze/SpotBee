@@ -901,14 +901,49 @@ pub fn list_playlists(conn: &Connection) -> Result<Vec<PlaylistSummary>> {
 }
 
 pub fn find_playlist_id_by_name(conn: &Connection, name: &str) -> Result<Option<i64>> {
-    let id = conn
-        .query_row(
-            "SELECT id FROM playlists WHERE name = ?1 COLLATE NOCASE",
-            params![name.trim()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(id)
+    let mut stmt = conn.prepare_cached(
+        "SELECT id,name FROM playlists WHERE name=?1 COLLATE NOCASE
+        ORDER BY (name=?1 COLLATE BINARY) DESC,id LIMIT 2",
+    )?;
+    let mut rows = stmt.query([name.trim()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id = row.get(0)?;
+    if row.get::<_, String>(1)? != name.trim() && rows.next()?.is_some() {
+        return Err(SpotibeeError::InvalidInput(
+            "Nome ambíguo. Informe a grafia exata da playlist.".into(),
+        ));
+    }
+    Ok(Some(id))
+}
+
+pub fn playlist_by_id(conn: &Connection, id: i64) -> Result<Option<PlaylistSummary>> {
+    Ok(conn.query_row("SELECT name,description,is_smart,(SELECT count(*) FROM playlist_tracks WHERE playlist_id=?1)
+        FROM playlists WHERE id=?1",[id],|r|Ok(PlaylistSummary{id,name:r.get(0)?,description:r.get(1)?,is_smart:r.get(2)?,track_count:r.get(3)?})).optional()?)
+}
+
+pub fn occurrences(
+    conn: &Connection,
+    id: i64,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<crate::PlaylistOccurrence>> {
+    let mut stmt=conn.prepare_cached("SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
+        t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,pt.id,pt.position,pt.added_at
+        FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id
+        LEFT JOIN artists ar ON ar.id=t.primary_artist_id LEFT JOIN albums al ON al.id=t.album_id
+        LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+        WHERE pt.playlist_id=?1 ORDER BY pt.position LIMIT ?2 OFFSET ?3")?;
+    let rows = stmt.query_map(params![id, limit, offset], |r| {
+        Ok(crate::PlaylistOccurrence {
+            id: r.get(14)?,
+            position: r.get(15)?,
+            added_at: r.get(16)?,
+            item: map_library_track(r)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn add_track_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {

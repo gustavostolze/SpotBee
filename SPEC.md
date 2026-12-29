@@ -431,7 +431,7 @@ Estender `LibraryService` por operações tipadas, preservando funções por nom
 | Dado | Contrato planejado |
 |---|---|
 | Playlist | Criar vazia no + lateral ou criar com faixa em uma transação. Menu contextual e ⊕ à direita do título inferior compartilham seletor com pesquisa. Listar na lateral e editar nome e descrição por ID. |
-| Ocorrência | A chave atual combina playlist e posição. Introduzir ID estável em nova migração. Manter posição única por playlist e expor `playlist_tracks.added_at` existente em segundos Unix, com data e hora locais somente na playlist. Mover preserva identidade e data. |
+| Ocorrência | A migração 0004 dá identidade estável a cada inclusão e mantém a posição única por playlist. A fachada expõe `playlist_tracks.added_at` existente em segundos Unix, com data e hora locais somente na playlist. Mover preserva identidade e data. |
 | Capa | Planejar referência opcional a `artwork`. Deduplicar por BLAKE3 em disco. Sem imagem própria, usar até quatro capas distintas da ordem personalizada, mosaico 2 × 2 quando possível, capa representativa ou ícone. Invalidar sob demanda. |
 | Avaliação | Reutilizar `tracks.rating` e `Option<u8>`. Validar novas notas inteiras de 0 a 100 em passos de 10. Assim, 2,5 → 50, 3,5 → 70 e 4,5 → 90. Zero é nota explícita. Remover grava `NULL`. Editar na coluna opcional, painel e menu. Preservar valores legados. |
 | Favoritas | Persistir vínculo único por faixa e data, separado de rating e das duplicatas das playlists comuns. |

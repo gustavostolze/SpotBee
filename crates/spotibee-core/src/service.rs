@@ -145,6 +145,19 @@ impl LibraryService {
         library_repo::create_playlist(self.db.conn(), name, description)
     }
 
+    pub fn playlist_by_id(&self, id: i64) -> Result<Option<PlaylistSummary>> {
+        library_repo::playlist_by_id(self.db.conn(), id)
+    }
+
+    pub fn playlist_occurrences(
+        &self,
+        id: i64,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<crate::PlaylistOccurrence>> {
+        library_repo::occurrences(self.db.conn(), id, limit, offset)
+    }
+
     /// Lista todas as playlists e a quantidade de faixas em cada uma.
     pub fn list_playlists(&self) -> Result<Vec<PlaylistSummary>> {
         library_repo::list_playlists(self.db.conn())

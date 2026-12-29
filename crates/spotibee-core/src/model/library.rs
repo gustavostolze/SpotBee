@@ -102,3 +102,12 @@ pub struct Entry {
     pub description: String,
     pub cover: Option<PathBuf>,
 }
+
+/// A data pertence à inclusão e não à faixa do catálogo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistOccurrence {
+    pub id: i64,
+    pub position: usize,
+    pub added_at: i64,
+    pub item: super::LibraryTrack,
+}

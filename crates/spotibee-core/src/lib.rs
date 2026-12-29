@@ -16,8 +16,8 @@ pub use error::{Result, SpotibeeError};
 pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, Directory, Entry, ExtraTag, LibraryRoot,
     LibraryTrack, ListTracksFilter, Occurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus,
-    PlayerEvent, PlaylistSummary, QueueItem, RepeatMode, ReplayGain, ScanProgress, ScanReport,
-    TrackArtist, TrackDetail, TrackSummary,
+    PlayerEvent, PlaylistOccurrence, PlaylistSummary, QueueItem, RepeatMode, ReplayGain,
+    ScanProgress, ScanReport, TrackArtist, TrackDetail, TrackSummary,
 };
 pub use scanner::ScanOptions;
 pub use service::LibraryService;

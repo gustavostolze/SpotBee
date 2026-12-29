@@ -22,6 +22,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         sql: include_str!("../../migrations/0003_library_title.sql"),
     },
+    Migration {
+        version: 4,
+        sql: include_str!("../../migrations/0004_playlist_occurrences.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.
@@ -104,6 +108,39 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(rows, [(Some(1), None), (None, Some(false))]);
+    }
+
+    #[test]
+    fn migra_v3_com_lacunas_duplicatas_e_datas_iguais() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..3] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at INTEGER NOT NULL);
+            INSERT INTO schema_migrations VALUES(1,0),(2,0),(3,0);
+            INSERT INTO library_roots VALUES(1,'/music',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+            VALUES(7,1,'/music/a',1,1,'x',1,'A',12,'wav',0,0);
+            INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'Sol',0,0),(2,'sol',0,0);
+            INSERT INTO playlist_tracks VALUES(1,0,7,10),(1,8,7,10);").unwrap();
+        run_migrations(&mut conn).unwrap();
+        use crate::db::library_repo::*;
+        assert!(find_playlist_id_by_name(&conn, "SOL").is_err());
+        assert_eq!(find_playlist_id_by_name(&conn, "sol").unwrap(), Some(2));
+        let first = occurrences(&conn, 1, 1, 0).unwrap().remove(0);
+        let other = occurrences(&conn, 1, 1, 1).unwrap().remove(0);
+        assert_ne!(first.id, other.id);
+        assert_eq!(
+            (other.item.track.id, other.position, other.added_at),
+            (7, 8, 10)
+        );
+        conn.execute(
+            "UPDATE playlist_tracks SET position=2 WHERE id=?1",
+            [other.id],
+        )
+        .unwrap();
+        assert_eq!(occurrences(&conn, 1, 1, 1).unwrap()[0].id, other.id);
+        assert_eq!(get_playlist_page(&conn, 1, 20, 0).unwrap().len(), 2);
     }
 
     #[test]
