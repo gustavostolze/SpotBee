@@ -23,6 +23,8 @@ tracing-subscriber.workspace = true
 
 # APIs nativas de bandeja sem GTK no Linux e sem FFI no código do aplicativo.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Reutiliza o transporte D-Bus do AccessKit para expor o MPRIS.
+zbus = "5.19"
 ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
