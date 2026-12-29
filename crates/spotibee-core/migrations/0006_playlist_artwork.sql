@@ -1,0 +1,1 @@
+ALTER TABLE playlists ADD COLUMN artwork_id INTEGER REFERENCES artwork(id) ON DELETE SET NULL;

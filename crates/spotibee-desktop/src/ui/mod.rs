@@ -376,22 +376,26 @@ impl App {
             return;
         }
         let searching = !self.catalog.view.query.trim().is_empty();
-        let title = if !self.catalog.view.title.is_empty() {
-            self.catalog.view.title.as_str()
-        } else if searching {
-            "Resultados"
+        if self.catalog.header().is_some() {
+            self.playlist_header(ui, x, width);
         } else {
-            "Músicas"
-        };
-        cell(
-            ui,
-            x,
-            x + width - 112.,
-            if self.catalog.view.global { 112. } else { 103. },
-            title,
-            23.,
-            WHITE,
-        );
+            let title = if !self.catalog.view.title.is_empty() {
+                self.catalog.view.title.as_str()
+            } else if searching {
+                "Resultados"
+            } else {
+                "Músicas"
+            };
+            cell(
+                ui,
+                x,
+                x + width - 112.,
+                if self.catalog.view.global { 112. } else { 103. },
+                title,
+                23.,
+                WHITE,
+            );
+        }
         if let spotibee_core::Collection::Artist(id) = self.catalog.view.source {
             let area = rect(x + width - 105., 70., 105., 22.);
             if hit(ui, area, "discography").clicked() {

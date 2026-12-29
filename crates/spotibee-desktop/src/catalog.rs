@@ -39,6 +39,7 @@ enum Reply {
 
 #[derive(Default)]
 struct Page {
+    header: Option<(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)>,
     count: usize,
     offset: usize,
     rows: Vec<LibraryTrack>,
@@ -64,8 +65,17 @@ impl Page {
             });
         }
         if !matches!(source, Collection::Tracks) {
+            let header = if let Collection::Playlist(id) = source {
+                match library.playlist_by_id(*id)? {
+                    Some(info) => Some((info, library.playlist_covers(*id)?)),
+                    None => return Err(spotibee_core::SpotibeeError::NotFound("playlist".into())),
+                }
+            } else {
+                None
+            };
             let (count, rows) = library.collection_page(source, query, PAGE, offset)?;
             return Ok(Self {
+                header,
                 count,
                 offset,
                 rows,
@@ -273,6 +283,10 @@ impl Catalog {
         self.list_page(0);
     }
 
+    pub fn header(&self) -> Option<&(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)> {
+        self.page.header.as_ref()
+    }
+
     pub fn first(&self) -> Option<&spotibee_core::TrackSummary> {
         self.first.as_ref()
     }
@@ -413,6 +427,9 @@ impl Catalog {
                             Ok(page) => {
                                 if page.offset == 0 {
                                     self.first = page.rows.first().map(|row| row.track.clone());
+                                }
+                                if let Some((info, _)) = &page.header {
+                                    self.view.title = info.name.clone();
                                 }
                                 self.page = page;
                             }

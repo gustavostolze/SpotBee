@@ -99,6 +99,16 @@ fn select_best_picture(pictures: &[Picture]) -> Option<&Picture> {
         .or_else(|| pictures.first())
 }
 
+pub(crate) fn playlist_cover(bytes: &[u8], cache_dir: &Path) -> Result<ArtworkRecordInput> {
+    let (mime, ext) = sniff_image_magic(bytes);
+    if ext == "img" || bytes.len() > 32 * 1024 * 1024 {
+        return Err(crate::SpotibeeError::InvalidInput(
+            "Capa inválida ou maior que 32 MiB".into(),
+        ));
+    }
+    store_in_cache(bytes, mime, ext, cache_dir)
+}
+
 fn store_in_cache(
     bytes: &[u8],
     mime_type: &str,

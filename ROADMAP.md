@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.5.3 concluída. A próxima entrega é a **2.5.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.5.4 concluída. A próxima entrega é a **2.6.1**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -297,7 +297,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - [x] **2.5.1** Dar identidade estável às ocorrências e consultar playlists por ID com paginação e data de inclusão.
 - [x] **2.5.2** Listar na lateral, criar vazia ou com faixa, adicionar pelo menu e pelo ⊕. Integrar Favoritas.
 - [x] **2.5.3** Exibir página de playlist e remover uma ocorrência específica. Integrar a busca e a criação a partir de pasta.
-- [ ] **2.5.4** Editar título, descrição e capa, com opção de restaurar o mosaico.
+- [x] **2.5.4** Editar título, descrição e capa, com opção de restaurar o mosaico.
 
 **Aceite.** Reabrir preserva nomes, datas e repetições. Uma remoção não afeta outras ocorrências. Favoritas não duplica. A CLI continua lendo as playlists existentes.
 
@@ -308,6 +308,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.5.2 concluída** — Migração 0005 mantém Favoritas única e independente da avaliação. Seletor paginado de 32 itens. Xvfb confirmou criação vazia, confirmação de duplicata e inclusão em Favoritas pelo ⊕. SQLite em memória cobriu rollback de criação com faixa e repetição autorizada. Formatação, Clippy e 75 testes passaram no Linux.
 
 **2.5.3 concluída** — Página com data e hora locais, busca global por playlist e criação transacional da pasta. Em Xvfb, toque da segunda duplicata, remoção da primeira sem interromper a segunda, Favoritas e busca da playlist de três faixas criada da pasta. Testada proteção contra ID de outra lista. Formatação, Clippy e 76 testes passaram no Linux.
+
+**2.5.4 concluída** — A migração 0006 referencia capas em disco. Testes cobriram imagem inválida, deduplicação, rollback de nome em conflito e quatro capas distintas na ordem personalizada. Xvfb confirmou edição, restauração e reabertura. A CLI releu ambas as faixas após renomear. Formatação, Clippy e 79 testes passaram no Linux. Release Linux, testes nas versões mínimas e compilação cruzada Windows x64 GNU aprovados. Execução nativa no Windows e escuta humana seguem pendentes.
 
 #### 2.6 — Avaliações, ordenação e reordenação
 
@@ -395,4 +397,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.5.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Editar título, descrição e capa, com opção de restaurar o mosaico.
+**Próximo passo previsto · 2.6.1.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Editar e remover notas de 0 a 5 em passos de meia estrela.

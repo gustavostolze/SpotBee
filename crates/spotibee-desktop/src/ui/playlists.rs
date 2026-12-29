@@ -104,6 +104,62 @@ impl App {
         }
     }
 
+    pub(super) fn playlist_header(&mut self, ui: &Ui, x: f32, width: f32) {
+        let Some((info, paths)) = self.catalog.header() else {
+            return;
+        };
+        let area = rect(x, 71., 58., 58.);
+        if paths.len() == 4 {
+            for (i, path) in paths.iter().enumerate() {
+                cover(
+                    ui,
+                    &mut self.artwork,
+                    Some(path),
+                    rect(
+                        x + (i % 2) as f32 * 29.,
+                        71. + (i / 2) as f32 * 29.,
+                        28.,
+                        28.,
+                    ),
+                );
+            }
+        } else {
+            cover(
+                ui,
+                &mut self.artwork,
+                paths.first().map(|p| p.as_path()),
+                area,
+            );
+        }
+        cell(ui, x + 69., x + width - 115., 90., &info.name, 20., WHITE);
+        cell(
+            ui,
+            x + 69.,
+            x + width - 115.,
+            115.,
+            info.description.as_deref().unwrap_or("Playlist"),
+            13.,
+            MUTED,
+        );
+        let edit = rect(x + width - 105., 67., 105., 24.);
+        label(ui, edit.left(), 79., "Editar playlist", 13., GOLD);
+        let r = hit(ui, edit, "edit_playlist");
+        focus_outline(ui, &r, edit);
+        if r.clicked() {
+            let (id, name, description) = (
+                info.id,
+                info.name.clone(),
+                info.description.clone().unwrap_or_default(),
+            );
+            let lists = &mut self.catalog.lists;
+            lists.dialog = true;
+            lists.editing = Some(id);
+            lists.name = name;
+            lists.description = description;
+            lists.error = None;
+        }
+    }
+
     pub(super) fn playlist_dialog(&mut self, ctx: &Context) {
         let lists = &mut self.catalog.lists;
         if !lists.dialog {
@@ -113,13 +169,52 @@ impl App {
         let mut page = None;
         let response = Modal::new(Id::unique("playlist_dialog")).show(ctx, |ui| {
             ui.set_width(330.);
-            ui.heading(if lists.track.is_some() {
+            ui.heading(if lists.editing.is_some() {
+                "Editar playlist"
+            } else if lists.track.is_some() {
                 "Adicionar à playlist"
             } else {
                 "Nova playlist"
             });
             if let Some(error) = &lists.error {
                 ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            if let Some(id) = lists.editing {
+                use spotibee_core::CoverEdit;
+                ui.add_enabled_ui(!lists.busy, |ui| {
+                    ui.label("Título");
+                    ui.text_edit_singleline(&mut lists.name);
+                    ui.label("Descrição");
+                    ui.text_edit_multiline(&mut lists.description);
+                    ui.horizontal(|ui| {
+                        if ui.button("Escolher capa").clicked() {
+                            task = Some(Task::ChooseCover(id));
+                        }
+                        if ui.button("Restaurar mosaico").clicked() {
+                            lists.cover = CoverEdit::Automatic;
+                        }
+                    });
+                    ui.label(match &lists.cover {
+                        CoverEdit::Keep => "Capa atual",
+                        CoverEdit::Automatic => "Capa automática",
+                        CoverEdit::Replace(_) => "Nova capa selecionada",
+                    });
+                    if ui
+                        .add_enabled(!lists.name.trim().is_empty(), Button::new("Salvar"))
+                        .clicked()
+                    {
+                        task = Some(Task::Edit(
+                            id,
+                            lists.name.clone(),
+                            lists.description.clone(),
+                            std::mem::take(&mut lists.cover),
+                        ));
+                    }
+                });
+                if ui.button("Cancelar").clicked() {
+                    ui.close();
+                }
+                return;
             }
             ui.add_enabled_ui(!lists.busy || lists.confirm.is_none(), |ui| {
                 if let Some((id, track)) = lists.confirm {

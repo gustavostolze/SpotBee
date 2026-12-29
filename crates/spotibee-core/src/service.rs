@@ -145,6 +145,64 @@ impl LibraryService {
         library_repo::create_playlist(self.db.conn(), name, description)
     }
 
+    pub fn playlist_covers(&self, id: i64) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.db.conn().prepare_cached(
+            "SELECT aw.cache_path FROM playlists p JOIN artwork aw ON aw.id=p.artwork_id WHERE p.id=?1
+            UNION ALL SELECT cache_path FROM (
+                SELECT aw.cache_path FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id
+                JOIN tracks t ON t.id=pt.track_id LEFT JOIN albums al ON al.id=t.album_id
+                JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+                WHERE p.id=?1 AND p.artwork_id IS NULL GROUP BY aw.id ORDER BY min(pt.position) LIMIT 4
+            )",
+        )?;
+        let rows = stmt.query_map([id], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn edit_playlist(
+        &self,
+        id: i64,
+        name: &str,
+        description: &str,
+        cover: &crate::CoverEdit,
+    ) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(SpotibeeError::InvalidInput(
+                "Informe o nome da playlist".into(),
+            ));
+        }
+        let replacement = match cover {
+            crate::CoverEdit::Replace(bytes) => Some(crate::metadata::artwork::playlist_cover(
+                bytes,
+                &self.artwork_cache_dir,
+            )?),
+            _ => None,
+        };
+        let now = crate::db::unix_timestamp_secs();
+        let tx = self.db.conn().unchecked_transaction()?;
+        let artwork = replacement
+            .as_ref()
+            .map(|art| library_repo::upsert_artwork(&tx, art, now))
+            .transpose()?;
+        if tx.execute(
+            "UPDATE playlists SET name=?2,description=nullif(?3,''),updated_at=?4,
+            artwork_id=CASE WHEN ?5 THEN artwork_id ELSE ?6 END WHERE id=?1",
+            rusqlite::params![
+                id,
+                name.trim(),
+                description.trim(),
+                now,
+                matches!(cover, crate::CoverEdit::Keep),
+                artwork
+            ],
+        )? != 1
+        {
+            return Err(SpotibeeError::NotFound("playlist".into()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn remove_playlist_occurrence(&self, playlist: i64, id: i64) -> Result<()> {
         let tx = self.db.conn().unchecked_transaction()?;
         if tx.execute(
@@ -303,6 +361,63 @@ impl LibraryService {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaico_segue_primeira_ocorrencia_de_quatro_capas_distintas() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        lib.db.conn().execute_batch(
+            "INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+             WITH ids(i) AS (VALUES(1),(2),(3),(4),(5))
+             INSERT INTO artwork(id,hash,mime_type,byte_size,cache_path,created_at)
+             SELECT i,i,'image/png',1,'capa'||i,0 FROM ids;
+             INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at,artwork_id)
+             SELECT id,1,cache_path,1,1,hash,1,'A',1,'wav',0,0,id FROM artwork",
+        ).unwrap();
+        let id = lib.create_playlist("Coleção", None).unwrap();
+        for faixa in [4, 4, 1, 3, 5, 2] {
+            lib.append_checked(id, faixa, true).unwrap();
+        }
+        assert_eq!(
+            lib.playlist_covers(id).unwrap(),
+            ["capa4", "capa1", "capa3", "capa5"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn editar_e_restaurar_nao_apaga_capa_compartilhada() {
+        use crate::CoverEdit;
+        let dir = tempfile::tempdir().unwrap();
+        let lib = LibraryService::open_in_memory(dir.path().to_owned()).unwrap();
+        let a = lib.create_playlist("A", None).unwrap();
+        let b = lib.create_playlist("B", None).unwrap();
+        assert!(
+            lib.edit_playlist(a, "Outro", "", &CoverEdit::Replace(vec![0; 3]))
+                .is_err()
+        );
+        assert_eq!(lib.playlist_by_id(a).unwrap().unwrap().name, "A");
+        let image = CoverEdit::Replace(b"\x89PNGdados".to_vec());
+        lib.edit_playlist(a, "Uma", "texto", &image).unwrap();
+        lib.edit_playlist(b, "Duas", "", &image).unwrap();
+        let paths = lib.playlist_covers(b).unwrap();
+        assert_eq!(paths, lib.playlist_covers(a).unwrap());
+        assert!(
+            lib.edit_playlist(a, "Duas", "", &CoverEdit::Automatic)
+                .is_err()
+        );
+        assert_eq!(
+            lib.playlist_by_id(a)
+                .unwrap()
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("texto")
+        );
+        lib.edit_playlist(a, "Outra", "", &CoverEdit::Automatic)
+            .unwrap();
+        assert!(lib.playlist_covers(a).unwrap().is_empty());
+        assert!(paths[0].is_file());
+        assert_eq!(paths, lib.playlist_covers(b).unwrap());
+    }
 
     #[test]
     fn cria_da_pasta_e_remove_so_uma_inclusao() {

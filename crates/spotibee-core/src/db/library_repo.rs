@@ -1033,7 +1033,7 @@ pub fn get_playlist_page(
     Ok(rows)
 }
 
-fn upsert_artwork(conn: &Connection, art: &ArtworkRecordInput, now: i64) -> Result<i64> {
+pub(crate) fn upsert_artwork(conn: &Connection, art: &ArtworkRecordInput, now: i64) -> Result<i64> {
     let cache_path_str = path_to_str(&art.cache_path)?;
     let byte_size = i64::try_from(art.byte_size).unwrap_or(i64::MAX);
 

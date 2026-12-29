@@ -114,3 +114,12 @@ pub struct PlaylistOccurrence {
     pub added_at: i64,
     pub item: super::LibraryTrack,
 }
+
+#[derive(Default, Debug)]
+pub enum CoverEdit {
+    #[default]
+    Keep,
+    Automatic,
+    /// Imagem já validada pelo cliente antes de solicitar a edição.
+    Replace(Vec<u8>),
+}

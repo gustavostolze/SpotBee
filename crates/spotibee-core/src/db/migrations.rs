@@ -30,6 +30,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         sql: include_str!("../../migrations/0005_favorites.sql"),
     },
+    Migration {
+        version: 6,
+        sql: include_str!("../../migrations/0006_playlist_artwork.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

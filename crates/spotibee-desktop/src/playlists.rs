@@ -1,6 +1,8 @@
 use spotibee_core::{Directory, Entry, LibraryService, Result};
 
 pub enum Task {
+    Edit(i64, String, String, spotibee_core::CoverEdit),
+    ChooseCover(i64),
     Folder(String, spotibee_core::Collection, String),
     Remove(i64, i64),
     List(String, usize, Option<i64>),
@@ -10,6 +12,7 @@ pub enum Task {
 }
 
 pub enum Update {
+    Chosen(i64, Option<Vec<u8>>),
     Page {
         query: String,
         offset: usize,
@@ -25,6 +28,19 @@ pub enum Update {
 impl Task {
     pub fn run(self, library: &LibraryService) -> Result<Update> {
         match self {
+            Self::Edit(id, name, description, cover) => {
+                library.edit_playlist(id, &name, &description, &cover)?
+            }
+            Self::ChooseCover(id) => {
+                let selection = rfd::FileDialog::new()
+                    .set_title("Capa da playlist")
+                    .add_filter("Imagem", &["jpg", "jpeg", "png", "webp"])
+                    .pick_file();
+                return Ok(Update::Chosen(
+                    id,
+                    selection.as_deref().map(read_cover).transpose()?,
+                ));
+            }
             Self::Folder(name, folder, filter) => {
                 library.playlist_from_folder(&name, &folder, &filter)?;
             }
@@ -64,6 +80,9 @@ impl Task {
 
 #[derive(Default)]
 pub struct Lists {
+    pub editing: Option<i64>,
+    pub description: String,
+    pub cover: spotibee_core::CoverEdit,
     pub folder: bool,
     pub total: usize,
     pub offset: usize,
@@ -81,6 +100,14 @@ pub struct Lists {
 impl Lists {
     pub fn apply(&mut self, result: Result<Update>) -> bool {
         match result {
+            Ok(Update::Chosen(id, bytes)) => {
+                if self.editing == Some(id) {
+                    if let Some(bytes) = bytes {
+                        self.cover = spotibee_core::CoverEdit::Replace(bytes);
+                    }
+                    self.busy = false;
+                }
+            }
             Ok(Update::Page {
                 query,
                 track,
@@ -107,5 +134,54 @@ impl Lists {
             }
         }
         false
+    }
+}
+
+fn read_cover(path: &std::path::Path) -> Result<Vec<u8>> {
+    use spotibee_core::SpotibeeError;
+    use std::io::Read;
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(SpotibeeError::InvalidInput("Capa maior que 32 MiB".into()));
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(LIMIT);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| SpotibeeError::InvalidInput(format!("Capa inválida ({e})")))?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    #[test]
+    fn valida_imagem_antes_de_salvar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("teste.png");
+        std::fs::write(&path, b"\x89PNGquebrada").unwrap();
+        assert!(super::read_cover(&path).is_err());
+        image::RgbImage::new(16, 16).save(&path).unwrap();
+        let bytes = super::read_cover(&path).unwrap();
+        let library = super::LibraryService::open_in_memory(dir.path().to_owned()).unwrap();
+        let id = library.create_playlist("Original", None).unwrap();
+        super::Task::Edit(
+            id,
+            "Editada".into(),
+            String::new(),
+            spotibee_core::CoverEdit::Replace(bytes),
+        )
+        .run(&library)
+        .unwrap();
+        let paths = library.playlist_covers(id).unwrap();
+        assert_eq!(image::open(&paths[0]).unwrap().width(), 16);
     }
 }
