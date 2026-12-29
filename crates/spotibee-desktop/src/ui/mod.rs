@@ -153,7 +153,7 @@ impl App {
         self.destinations(ui, left);
         if !expanded {
             if !self.import.status.is_empty() {
-                let report = area.translate(vec2(0., 92.));
+                let report = area.translate(vec2(0., 138.));
                 label(
                     ui,
                     31.,
@@ -176,13 +176,13 @@ impl App {
             SUB,
         );
         if !self.import.status.is_empty() {
-            label(ui, 24., 304., "IMPORTAÇÃO", 12., MUTED);
+            label(ui, 24., 350., "IMPORTAÇÃO", 12., MUTED);
             let color = if self.import.warning {
                 Color32::LIGHT_RED
             } else {
                 SUB
             };
-            let region = rect(24., 324., left - 46., (h - 346.).max(0.));
+            let region = rect(24., 370., left - 46., (h - 392.).max(0.));
             let text = ui.painter().layout(
                 self.import.status.clone(),
                 FontId::proportional(14.),
@@ -475,6 +475,7 @@ impl App {
                 }
             }
         }
+        let mut target = None;
         let output = scroll.show_rows(&mut list, 50., count, |ui, range| {
             self.catalog.visible(range.clone());
             if let Some(index) = reveal {
@@ -501,6 +502,22 @@ impl App {
                     .is_some_and(|t| t.id == item.track.id)
                     .then_some(self.player.snapshot.status);
                 let action = rows::draw(ui, &mut self.artwork, area, item, index, selected, active);
+                if matches!(
+                    self.catalog.view.source,
+                    spotibee_core::Collection::Album(_)
+                ) && !ui.rect_contains_pointer(area)
+                    && active.is_none()
+                {
+                    let y = area.center().y;
+                    let text = format!(
+                        "D{} · {}",
+                        item.track.disc_number,
+                        item.track
+                            .track_number
+                            .map_or_else(|| "–".into(), |n| n.to_string())
+                    );
+                    cell(ui, x, x + 43., y + 13., &text, 9., MUTED);
+                }
                 match action {
                     rows::Action::Select(id, double) => {
                         let play = double && self.catalog.last_click == Some(id);
@@ -529,7 +546,18 @@ impl App {
                     }
                     rows::Action::Toggle => self.perform(transport::Action::Toggle),
                     rows::Action::None => continue,
-                    rows::Action::Link => {}
+                    rows::Action::Artist(id) => {
+                        target = Some((
+                            spotibee_core::Collection::Artist(id),
+                            item.track.artist.clone(),
+                        ))
+                    }
+                    rows::Action::Album(id) => {
+                        target = Some((
+                            spotibee_core::Collection::Album(id),
+                            item.track.album.clone(),
+                        ))
+                    }
                 }
                 if !matches!(action, rows::Action::Select(..)) {
                     self.catalog.last_click = None;
@@ -537,5 +565,13 @@ impl App {
             }
         });
         self.catalog.view.scroll = output.state.clamped_offset().y;
+        if let Some((source, title)) = target {
+            self.catalog.visit(crate::catalog::View {
+                source,
+                title: title.unwrap_or_default(),
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
     }
 }

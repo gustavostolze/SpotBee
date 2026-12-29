@@ -590,7 +590,7 @@ macro_rules! catalog_query {
             concat!(
                 "SELECT t.id, t.path, t.title, ar.name, al.title,
                     t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                    aw.cache_path
+                    aw.cache_path,t.primary_artist_id,t.album_id
                  FROM (SELECT t.id, t.title, ",
                 $rank,
                 " AS rank ",
@@ -673,6 +673,8 @@ pub fn track_page(
 
 pub(crate) fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
     Ok(LibraryTrack {
+        artist_id: row.get(12)?,
+        album_id: row.get(13)?,
         track: map_track_summary(row)?,
         artwork_cache_path: row.get::<_, Option<String>>(11)?.map(PathBuf::from),
     })
@@ -706,7 +708,7 @@ pub(crate) fn ranked_page(
     let mut stmt = conn.prepare_cached(
         "SELECT t.id, t.path, t.title, ar.name, al.title,
                 t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
-                aw.cache_path
+                aw.cache_path,t.primary_artist_id,t.album_id
          FROM temp.ranked_tracks r JOIN tracks t ON t.id = r.track_id
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id

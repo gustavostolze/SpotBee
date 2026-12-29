@@ -399,6 +399,8 @@ mod tests {
         let mut catalog = Catalog::connect(tx, rx);
         catalog.poll(&ctx);
         let row = LibraryTrack {
+            artist_id: Some(5),
+            album_id: Some(8),
             artwork_cache_path: None,
             track: spotibee_core::TrackSummary {
                 id: 77,

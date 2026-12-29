@@ -82,11 +82,13 @@ pub enum Collection {
     #[default]
     Tracks,
     Artist(i64),
+    Album(i64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directory {
     Artists,
+    Albums,
     Discography(i64),
 }
 

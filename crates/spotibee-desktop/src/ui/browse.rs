@@ -6,8 +6,10 @@ impl App {
     pub(super) fn destinations(&mut self, ui: &Ui, left: f32) {
         let area = rect(12., 216., left - 24., 41.);
         let r = hit(ui, area, "Artistas").on_hover_text("Artistas");
-        if self.catalog.view.directory.is_some()
-            || matches!(self.catalog.view.source, Collection::Artist(_))
+        if matches!(
+            self.catalog.view.directory,
+            Some(Directory::Artists | Directory::Discography(_))
+        ) || matches!(self.catalog.view.source, Collection::Artist(_))
         {
             ui.painter()
                 .rect_filled(area, 6., Color32::from_rgb(59, 49, 32));
@@ -26,6 +28,32 @@ impl App {
             self.catalog.visit(View {
                 title: "Artistas".into(),
                 directory: Some(Directory::Artists),
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
+        let area = area.translate(vec2(0., 46.));
+        let r = hit(ui, area, "Álbuns").on_hover_text("Álbuns");
+        if matches!(self.catalog.view.directory, Some(Directory::Albums))
+            || matches!(self.catalog.view.source, Collection::Album(_))
+        {
+            ui.painter()
+                .rect_filled(area, 6., Color32::from_rgb(59, 49, 32));
+        } else if r.hovered() {
+            ui.painter().rect_filled(area, 6., LINE);
+        }
+        focus_outline(ui, &r, area);
+        for radius in [3., 10.] {
+            ui.painter()
+                .circle_stroke(pos2(35., 282.), radius, Stroke::new(1.6, SUB));
+        }
+        if left > RAIL {
+            label(ui, 59., 282., "Álbuns", 15., SUB);
+        }
+        if r.clicked() {
+            self.catalog.visit(View {
+                title: "Álbuns".into(),
+                directory: Some(Directory::Albums),
                 ..Default::default()
             });
             ui.ctx().request_repaint();
@@ -102,12 +130,14 @@ impl App {
                     13.,
                     MUTED,
                 );
-                if r.clicked()
-                    && let Some(Directory::Artists) = self.catalog.view.directory
-                {
+                if r.clicked() {
                     target = Some(View {
                         title: entry.name.clone(),
-                        source: Collection::Artist(entry.id),
+                        source: if matches!(self.catalog.view.directory, Some(Directory::Artists)) {
+                            Collection::Artist(entry.id)
+                        } else {
+                            Collection::Album(entry.id)
+                        },
                         ..Default::default()
                     });
                 }

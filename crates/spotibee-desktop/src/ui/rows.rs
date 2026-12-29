@@ -7,7 +7,8 @@ pub(super) enum Action {
     Select(Id, bool),
     Play,
     Toggle,
-    Link,
+    Artist(i64),
+    Album(i64),
     Enqueue(bool),
 }
 
@@ -29,7 +30,10 @@ pub(super) fn menu(response: &Response) -> Option<Action> {
 }
 
 fn link(ui: &Ui, id: Id, area: Rect, value: Option<&str>, color: Color32) -> bool {
-    let response = value.map(|_| ui.interact(area, id, Sense::CLICK));
+    let response = value.map(|_| {
+        ui.interact(area, id, Sense::CLICK)
+            .on_hover_cursor(CursorIcon::PointingHand)
+    });
     let hover = response.as_ref().is_some_and(Response::hovered);
     cell(
         ui,
@@ -183,8 +187,11 @@ pub(super) fn draw(
             Action::Play
         };
     }
-    if artist_clicked || album_clicked {
-        return Action::Link;
+    if artist_clicked && let Some(id) = item.artist_id {
+        return Action::Artist(id);
+    }
+    if album_clicked && let Some(id) = item.album_id {
+        return Action::Album(id);
     }
     if row.clicked_by(PointerButton::Primary) {
         return Action::Select(id, row.double_clicked());
@@ -226,6 +233,8 @@ mod tests {
         let ctx = Context::default();
         let mut art = Artwork::new(ctx.clone()).unwrap();
         let item = LibraryTrack {
+            artist_id: Some(5),
+            album_id: Some(8),
             artwork_cache_path: None,
             track: spotibee_core::TrackSummary {
                 id: 7,
@@ -291,8 +300,8 @@ mod tests {
         assert!(
             matches!((&a[..],&b[..]),([Action::Select(a,false)],[Action::Select(b,true)]) if a==b)
         );
-        assert_eq!(click(3., 365., 25.), [Action::Link]);
-        assert_eq!(click(4., 560., 25.), [Action::Link]);
+        assert_eq!(click(3., 365., 25.), [Action::Artist(5)]);
+        assert_eq!(click(4., 560., 25.), [Action::Album(8)]);
         assert_eq!(click(5., 20., 25.), [Action::Play]);
         assert_eq!(click(6., 20., 75.), [Action::Toggle]);
     }

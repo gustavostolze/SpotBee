@@ -10,6 +10,13 @@ pub(crate) fn directory(
     offset: usize,
 ) -> Result<(usize, Vec<Entry>)> {
     let (sql, id) = match kind {
+        Directory::Albums => ("SELECT al.id,al.title,coalesce(ar.name,'Sem artista') || ' · ' || count(*) || ' faixa(s)',
+            max(aw.cache_path),count(*) OVER()
+            FROM albums al JOIN tracks t ON t.album_id=al.id AND t.is_missing=0
+            LEFT JOIN artists ar ON ar.id=al.album_artist_id
+            LEFT JOIN artwork aw ON aw.id=coalesce(al.artwork_id,t.artwork_id)
+            WHERE ?1=0 AND instr(lower(al.title),lower(?2))>0
+            GROUP BY al.id ORDER BY al.title COLLATE NOCASE,al.id LIMIT ?3 OFFSET ?4",0),
         Directory::Artists => ("WITH credits AS (
             SELECT primary_artist_id AS artist,id AS track,artwork_id AS art FROM tracks WHERE is_missing=0
             UNION SELECT ta.artist_id,t.id,t.artwork_id FROM track_artists ta JOIN tracks t ON t.id=ta.track_id WHERE t.is_missing=0
@@ -51,7 +58,7 @@ macro_rules! collection_sql {
         (
             concat!(
                 "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-           t.duration_ms,t.codec,t.is_missing,aw.cache_path,count(*) OVER() ",
+           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,count(*) OVER() ",
                 $from,
                 " ORDER BY ",
                 $order,
@@ -70,6 +77,11 @@ macro_rules! collection_sql {
 
 fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
     match source {
+        Collection::Album(id) => collection_sql!(
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+             WHERE t.is_missing=0 AND t.album_id=?1 AND instr(lower(t.title),lower(?2))>0",
+            "t.disc_number,t.track_number IS NULL,t.track_number,t.title COLLATE NOCASE,t.id",*id),
         Collection::Tracks => collection_sql!(
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -97,7 +109,7 @@ pub(crate) fn page(
     let mut count = 0;
     let rows = stmt
         .query_map(params![id, filter, limit, offset], |r| {
-            count = r.get(12)?;
+            count = r.get(14)?;
             map_library_track(r)
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -124,6 +136,31 @@ mod tests {
           VALUES(1,1,'a',1,1,'x',1,'Um',1,1,5,'wav',0,0),(2,1,'b',1,1,'y',1,'Dois',2,2,5,'wav',0,0);
           INSERT INTO track_artists VALUES(2,1,'featuring',0),(2,1,'composer',1);").unwrap();
         db
+    }
+
+    #[test]
+    fn albuns_homonimos_discos_e_numero_ausente() {
+        let db = sample();
+        let conn = db.conn();
+        let (n, albums) = directory(conn, &Directory::Albums, "", 1, 1).unwrap();
+        assert_eq!((n, albums[0].id), (2, 2));
+        conn.execute(
+            "UPDATE tracks SET album_id=1,disc_number=3,track_number=1 WHERE id=2",
+            [],
+        )
+        .unwrap();
+        let (n, items) = page(conn, &Collection::Album(1), "", 1, 0).unwrap();
+        assert_eq!(
+            (n, items[0].track.id, items[0].artist_id, items[0].album_id),
+            (2, 1, Some(1), Some(1))
+        );
+        conn.execute("UPDATE tracks SET disc_number=1", []).unwrap();
+        assert_eq!(
+            page(conn, &Collection::Album(1), "", 1, 0).unwrap().1[0]
+                .track
+                .id,
+            2
+        );
     }
 
     #[test]
