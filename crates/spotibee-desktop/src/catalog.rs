@@ -69,7 +69,22 @@ impl Page {
     }
 }
 
+#[derive(Default, Clone)]
+pub struct View {
+    pub query: String,
+    pub selected: Option<(usize, spotibee_core::TrackSummary)>,
+    pub scroll: f32,
+}
+
+#[derive(Default)]
+struct History {
+    back: std::collections::VecDeque<View>,
+    forward: Vec<View>,
+}
+
 pub struct Catalog {
+    pub view: View,
+    history: History,
     requests: Sender<Request>,
     replies: Receiver<Reply>,
     page: Page,
@@ -77,8 +92,7 @@ pub struct Catalog {
     revision: u64,
     pending: Option<u64>,
     refresh_at: Option<Instant>,
-    pub query: String,
-    pub selected: Option<(usize, spotibee_core::TrackSummary)>,
+
     pub last_click: Option<egui::Id>,
     pub reset_scroll: bool,
     pub detail: Option<Box<TrackDetail>>,
@@ -142,8 +156,8 @@ impl Catalog {
             revision: 0,
             pending: None,
             refresh_at: Some(Instant::now()),
-            query: String::new(),
-            selected: None,
+            view: View::default(),
+            history: History::default(),
             last_click: None,
             reset_scroll: true,
             detail: None,
@@ -169,10 +183,45 @@ impl Catalog {
         self.page.rows.get(index.checked_sub(self.page.offset)?)
     }
 
+    pub fn visit(&mut self, view: View) {
+        self.history.forward.clear();
+        if self.history.back.len() >= 64 {
+            self.history.back.pop_front();
+        }
+        self.history.back.push_back(std::mem::take(&mut self.view));
+        self.restore(view);
+    }
+
+    pub fn can_move(&self, forward: bool) -> bool {
+        if forward {
+            !self.history.forward.is_empty()
+        } else {
+            !self.history.back.is_empty()
+        }
+    }
+
+    pub fn navigate(&mut self, forward: bool) {
+        if forward {
+            if let Some(view) = self.history.forward.pop() {
+                self.history.back.push_back(std::mem::take(&mut self.view));
+                self.restore(view);
+            }
+        } else if let Some(view) = self.history.back.pop_back() {
+            self.history.forward.push(std::mem::take(&mut self.view));
+            self.restore(view);
+        }
+    }
+
+    fn restore(&mut self, view: View) {
+        self.refresh(Duration::ZERO);
+        self.view = view;
+    }
+
     pub fn refresh(&mut self, delay: Duration) {
+        self.view.scroll = 0.;
         self.revision += 1;
         self.refresh_at = Some(Instant::now() + delay);
-        self.selected = None;
+        self.view.selected = None;
         self.last_click = None;
         self.reset_scroll = true;
         self.page = Page::default();
@@ -202,7 +251,7 @@ impl Catalog {
         {
             self.pending = Some(self.revision);
             self.send(Request::Page {
-                query: self.query.clone(),
+                query: self.view.query.clone(),
                 offset,
                 count: Some(self.count()),
             });
@@ -250,7 +299,7 @@ impl Catalog {
                 self.refresh_at = None;
                 self.pending = Some(self.revision);
                 self.send(Request::Page {
-                    query: self.query.clone(),
+                    query: self.view.query.clone(),
                     offset: 0,
                     count: None,
                 });
@@ -273,7 +322,7 @@ mod tests {
         catalog.poll(&ctx);
         assert!(matches!(input.try_recv(), Ok(Request::Page { .. })));
         for query in ["a", "ab", "abc"] {
-            catalog.query = query.into();
+            catalog.view.query = query.into();
             catalog.refresh(Duration::ZERO);
             catalog.poll(&ctx);
         }
@@ -338,6 +387,27 @@ mod tests {
         assert_eq!(catalog.first().unwrap().id, 77);
         catalog.refresh(Duration::ZERO);
         assert!(catalog.first().is_none());
+    }
+
+    #[test]
+    fn historico_limitado_restaura_deslocamento_e_descarta_futuro() {
+        let mut c = Catalog::connect(mpsc::channel().0, mpsc::channel().1);
+        for n in 0..1000 {
+            c.visit(View {
+                query: n.to_string(),
+                scroll: n as f32 * 51.,
+                ..Default::default()
+            });
+        }
+        assert_eq!(c.history.back.len(), 64);
+        c.navigate(false);
+        assert_eq!(c.view.query, "998");
+        assert_eq!(c.view.scroll, 998. * 51.);
+        c.navigate(true);
+        assert_eq!(c.view.query, "999");
+        c.navigate(false);
+        c.visit(View::default());
+        assert!(!c.can_move(true));
     }
 
     #[test]

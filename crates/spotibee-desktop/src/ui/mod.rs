@@ -122,8 +122,7 @@ impl App {
         let response = hit(ui, music, "music").on_hover_text("Músicas");
         focus_outline(ui, &response, music);
         if response.clicked() {
-            self.catalog.query.clear();
-            self.catalog.refresh(Duration::ZERO);
+            self.catalog.visit(crate::catalog::View::default());
             ui.ctx().request_repaint();
         }
         let area = music.translate(vec2(0., 46.));
@@ -275,10 +274,40 @@ impl App {
     fn library(&mut self, ui: &mut Ui, left: f32, w: f32, h: f32, key: Option<Key>) {
         let x = left + 24.;
         let width = w - left - 48.;
+        for (forward, dx, name, key) in [
+            (false, 0., "Voltar", Key::ArrowLeft),
+            (true, 36., "Avançar", Key::ArrowRight),
+        ] {
+            let area = rect(x + dx, 23., 32., 36.);
+            let enabled = self.catalog.can_move(forward);
+            let dir = if forward { 1. } else { -1. };
+            let p = area.center();
+            ui.painter().add(Shape::line(
+                vec![
+                    p + vec2(-3. * dir, -7.),
+                    p + vec2(4. * dir, 0.),
+                    p + vec2(-3. * dir, 7.),
+                ],
+                Stroke::new(2., if enabled { WHITE } else { MUTED }),
+            ));
+            if enabled {
+                let r = hit(ui, area, name).on_hover_text(name);
+                focus_outline(ui, &r, area);
+                if r.clicked()
+                    || (!self.import.choosing_folder()
+                        && !shortcuts::overlay_open(ui.ctx())
+                        && ui.input_mut(|i| i.focused && i.consume_key(Modifiers::ALT, key)))
+                {
+                    self.catalog.navigate(forward);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         let field = rect(
-            x,
+            x + 78.,
             22.,
             width
+                - 78.
                 - if self.panels.right_reserved() {
                     0.
                 } else {
@@ -288,10 +317,11 @@ impl App {
         );
         ui.painter()
             .rect_filled(field, 8., Color32::from_rgb(36, 37, 44));
-        icon(ui, Icon::Search, rect(x + 12., 31., 20., 20.));
+        icon(ui, Icon::Search, rect(field.left() + 12., 31., 20., 20.));
+        let was_empty = self.catalog.view.query.is_empty();
         let response = ui.put(
             field.shrink2(vec2(43., 8.)),
-            TextEdit::singleline(&mut self.catalog.query)
+            TextEdit::singleline(&mut self.catalog.view.query)
                 .font(FontId::proportional(15.))
                 .hint_text(
                     RichText::new(if field.width() < 380. {
@@ -309,10 +339,17 @@ impl App {
         );
         focus_outline(ui, &response, field);
         if response.changed() {
+            if was_empty {
+                let query = std::mem::take(&mut self.catalog.view.query);
+                self.catalog.visit(crate::catalog::View {
+                    query,
+                    ..Default::default()
+                });
+            }
             self.catalog.refresh(Duration::from_millis(100));
             ui.ctx().request_repaint();
         }
-        let searching = !self.catalog.query.trim().is_empty();
+        let searching = !self.catalog.view.query.trim().is_empty();
         label(
             ui,
             x,
@@ -382,11 +419,11 @@ impl App {
             .id_salt("tracks")
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.catalog.reset_scroll) {
-            scroll = scroll.vertical_scroll_offset(0.);
+            scroll = scroll.vertical_scroll_offset(self.catalog.view.scroll);
         }
         let mut reveal = None;
         if let Some(key) = key {
-            let selected = self.catalog.selected.as_ref();
+            let selected = self.catalog.view.selected.as_ref();
             if key == Key::Enter {
                 if let Some((index, track)) = selected {
                     self.player
@@ -401,14 +438,14 @@ impl App {
                     }
                 });
                 if let Some(row) = self.catalog.row(index) {
-                    self.catalog.selected = Some((index, row.track.clone()));
+                    self.catalog.view.selected = Some((index, row.track.clone()));
                     reveal = Some(index);
                 } else {
                     scroll = scroll.vertical_scroll_offset(index as f32 * 50.);
                 }
             }
         }
-        scroll.show_rows(&mut list, 50., count, |ui, range| {
+        let output = scroll.show_rows(&mut list, 50., count, |ui, range| {
             self.catalog.visible(range.clone());
             if let Some(index) = reveal {
                 let y = ui.cursor().top() + (index as f32 - range.start as f32) * 50.;
@@ -422,6 +459,7 @@ impl App {
                 };
                 let selected = self
                     .catalog
+                    .view
                     .selected
                     .as_ref()
                     .is_some_and(|(i, t)| *i == index && t.id == item.track.id);
@@ -441,7 +479,7 @@ impl App {
                             self.player
                                 .play(&self.config, &self.catalog, index, track.clone());
                         }
-                        self.catalog.selected = Some((index, track));
+                        self.catalog.view.selected = Some((index, track));
                         self.catalog.last_click = (!play).then_some(id);
                         ui.ctx().request_repaint();
                     }
@@ -468,5 +506,6 @@ impl App {
                 }
             }
         });
+        self.catalog.view.scroll = output.state.clamped_offset().y;
     }
 }
