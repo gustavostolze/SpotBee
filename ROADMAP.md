@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.4.3 concluída. A próxima entrega é a **2.4.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.4.4 concluída. A próxima entrega é a **2.5.1**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -278,7 +278,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - [x] **2.4.1** Criar navegação com histórico, voltar e avançar, seleção e rolagem por página.
 - [x] **2.4.2** Paginar artistas, detalhes, músicas e álbuns por artista.
 - [x] **2.4.3** Paginar álbuns e faixas por disco e número. Ativar os links correspondentes na tabela.
-- [ ] **2.4.4** Navegar por pastas indexadas e separar busca global de filtro local.
+- [x] **2.4.4** Navegar por pastas indexadas e separar busca global de filtro local.
 
 **Aceite.** Voltar de um álbum restaura filtro, ordem, seleção e posição do artista. Links nunca disparam reprodução. Alternar subpastas muda a visão sem novo scan.
 
@@ -289,6 +289,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.4.2 concluída** — Uma consulta por página de artistas, discografia ou músicas inclui contagem, capa e créditos. Teste de álbuns homônimos com múltiplos papéis sem duplicação. Em Xvfb, artista com 400 músicas, reprodução pelo detalhe e abertura da discografia. Formatação, Clippy e 70 testes passaram no Linux.
 
 **2.4.3 concluída** — IDs de artista e álbum em todas as páginas. Ordem por disco, número, título e ID com número ausente ao fim do disco. Testes de homônimos e múltiplos discos. Xvfb confirmou artista → álbum → voltar com seleção preservada sem iniciar áudio. Formatação, Clippy e 71 testes passaram no Linux.
+
+**2.4.4 concluída** — Consultas por raiz e prefixo literal, árvore em páginas de 32 e histórico de subpastas. Ctrl + F filtrou a pasta, Ctrl + K encontrou outra faixa e Alt + ← restaurou o filtro no Xvfb. Alternar subpastas mudou 3 para 2 itens sem scan. Menu do título inseriu a pasta em bloco. Criação de playlist e fixação na Home dependem de 2.5 e 2.8. Formatação, Clippy e 73 testes passaram no Linux. Release Linux, testes nas versões mínimas e compilação cruzada Windows x64 GNU aprovados. Execução nativa no Windows e escuta humana seguem pendentes.
 
 #### 2.5 — Playlists e ocorrências
 
@@ -387,4 +389,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.4.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Navegar por pastas indexadas e separar busca global de filtro local.
+**Próximo passo previsto · 2.5.1.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Dar identidade estável às ocorrências e consultar playlists por ID com paginação e data de inclusão.

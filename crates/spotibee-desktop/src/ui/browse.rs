@@ -3,7 +3,7 @@ use crate::catalog::View;
 use spotibee_core::{Collection, Directory};
 
 impl App {
-    pub(super) fn destinations(&mut self, ui: &Ui, left: f32) {
+    pub(super) fn destinations(&mut self, ui: &mut Ui, left: f32, h: f32) {
         let area = rect(12., 216., left - 24., 41.);
         let r = hit(ui, area, "Artistas").on_hover_text("Artistas");
         if matches!(
@@ -58,6 +58,187 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
+        let area = rect(12., 305., left - 24., 38.);
+        let r = hit(ui, area, "Pastas").on_hover_text("Pastas");
+        if r.hovered() || matches!(self.catalog.view.source, Collection::Folder(..)) {
+            ui.painter().rect_filled(area, 6., LINE);
+        }
+        focus_outline(ui, &r, area);
+        icon(ui, Icon::Folder, rect(24., 311., 23., 23.));
+        if left > RAIL {
+            label(ui, 59., 324., "Pastas", 15., SUB);
+        }
+        if r.clicked() {
+            self.catalog.visit(View {
+                title: "Pastas".into(),
+                directory: Some(Directory::Roots),
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
+        if left > RAIL && h > 400. {
+            self.tree(ui, left, h);
+        }
+    }
+
+    fn tree(&mut self, ui: &mut Ui, left: f32, h: f32) {
+        let Collection::Folder(id, path, _) = &self.catalog.view.source else {
+            return;
+        };
+        let tree = &self.catalog.tree;
+        let body = rect(12., 352., left - 22., h - 360.);
+        let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        list.shrink_clip_rect(body);
+        let mut target = None;
+        let mut page = None;
+        ScrollArea::vertical()
+            .id_salt("tree")
+            .show(&mut list, |ui| {
+                ui.label(RichText::new(&self.catalog.view.title).color(GOLD));
+                if tree.offset > 0 && ui.button("Anteriores").clicked() {
+                    page = Some(tree.offset.saturating_sub(32));
+                }
+                for entry in &tree.entries {
+                    if ui
+                        .selectable_label(false, format!("  › {}", entry.name))
+                        .clicked()
+                    {
+                        target = Some(View::folder(
+                            *id,
+                            format!("{path}{}/", entry.name),
+                            self.catalog.view.root.clone(),
+                            self.catalog.recursive,
+                        ));
+                    }
+                }
+                if tree.offset + tree.entries.len() < tree.count && ui.button("Próximas").clicked()
+                {
+                    page = Some(tree.offset + 32);
+                }
+            });
+        if let Some(offset) = page {
+            self.catalog.tree_page(offset);
+        }
+        if let Some(view) = target {
+            self.catalog.visit(view);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn collection_tools(&mut self, ui: &Ui, x: f32, width: f32) {
+        if self.catalog.view.global {
+            for (i, (name, kind)) in [
+                ("Músicas", None),
+                ("Artistas", Some(Directory::Artists)),
+                ("Álbuns", Some(Directory::Albums)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let area = rect(x + i as f32 * 80., 65., 76., 27.);
+                label(
+                    ui,
+                    area.left(),
+                    area.center().y,
+                    name,
+                    13.,
+                    if self.catalog.view.directory == kind {
+                        GOLD
+                    } else {
+                        SUB
+                    },
+                );
+                if hit(ui, area, name).clicked() {
+                    self.catalog.visit(View {
+                        global: true,
+                        query: self.catalog.view.query.clone(),
+                        title: name.into(),
+                        directory: kind,
+                        ..Default::default()
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let Collection::Folder(id, path, recursive) = self.catalog.view.source.clone() else {
+            return;
+        };
+        let title = ui
+            .interact(
+                rect(x, 91., width - 116., 26.),
+                ui.make_persistent_id("folder_actions"),
+                Sense::click(),
+            )
+            .on_hover_text(&path);
+        if let Some(action) = rows::menu(&title)
+            && let Some(first) = self.catalog.first()
+        {
+            match action {
+                rows::Action::Play => {
+                    self.player
+                        .play(&self.config, &self.catalog, 0, first.clone())
+                }
+                rows::Action::Enqueue(next) => {
+                    self.player
+                        .command(self.player.controller.enqueue_collection(
+                            self.config.clone(),
+                            self.catalog.view.source.clone(),
+                            self.catalog.view.query.clone(),
+                            first.clone(),
+                            self.catalog.count(),
+                            next,
+                        ))
+                }
+                _ => {}
+            }
+        }
+        let root = self.catalog.view.root.clone();
+        let mut target = None;
+        let up = rect(x, 65., 74., 25.);
+        if path != root {
+            label(ui, x, 77., "‹ Acima", 13., GOLD);
+            if hit(ui, up, "up").on_hover_text(&path).clicked()
+                && let Some((parent, _)) = path.trim_end_matches('/').rsplit_once('/')
+            {
+                target = Some(View::folder(
+                    id,
+                    format!("{parent}/"),
+                    root.clone(),
+                    recursive,
+                ));
+            }
+        }
+        let children = rect(x + 78., 65., 98., 25.);
+        label(ui, children.left(), 77., "Abrir pastas", 13., SUB);
+        if hit(ui, children, "children").on_hover_text(&path).clicked() {
+            target = Some(View {
+                root: root.clone(),
+                title: path.clone(),
+                directory: Some(Directory::Folders(id, path.clone())),
+                ..Default::default()
+            });
+        }
+        let option = rect(x + width - 153., 65., 153., 25.);
+        label(
+            ui,
+            option.left(),
+            77.,
+            if recursive {
+                "[x] Incluir subpastas"
+            } else {
+                "[ ] Incluir subpastas"
+            },
+            13.,
+            if recursive { GOLD } else { MUTED },
+        );
+        if hit(ui, option, "recursive").clicked() {
+            self.catalog.recursive = !recursive;
+            target = Some(View::folder(id, path, root, !recursive));
+        }
+        if let Some(view) = target {
+            self.catalog.visit(view);
+            ui.ctx().request_repaint();
+        }
     }
 
     pub(super) fn directory(&mut self, ui: &mut Ui, x: f32, width: f32, h: f32) {
@@ -106,7 +287,7 @@ impl App {
                 };
                 let r = ui.interact(
                     area,
-                    ui.make_persistent_id(("entry", entry.id)),
+                    ui.make_persistent_id(("entry", entry.id, i)),
                     Sense::click(),
                 );
                 if r.hovered() {
@@ -131,14 +312,26 @@ impl App {
                     MUTED,
                 );
                 if r.clicked() {
-                    target = Some(View {
-                        title: entry.name.clone(),
-                        source: if matches!(self.catalog.view.directory, Some(Directory::Artists)) {
-                            Collection::Artist(entry.id)
-                        } else {
-                            Collection::Album(entry.id)
+                    target = Some(match self.catalog.view.directory.as_ref() {
+                        Some(Directory::Roots) => {
+                            let root = format!("{}/", entry.name.trim_end_matches('/'));
+                            View::folder(entry.id, root.clone(), root, self.catalog.recursive)
+                        }
+                        Some(Directory::Folders(id, path)) => View::folder(
+                            *id,
+                            format!("{path}{}/", entry.name),
+                            self.catalog.view.root.clone(),
+                            self.catalog.recursive,
+                        ),
+                        kind => View {
+                            title: entry.name.clone(),
+                            source: if matches!(kind, Some(Directory::Artists)) {
+                                Collection::Artist(entry.id)
+                            } else {
+                                Collection::Album(entry.id)
+                            },
+                            ..Default::default()
                         },
-                        ..Default::default()
                     });
                 }
             }
@@ -147,6 +340,23 @@ impl App {
         if let Some(view) = target {
             self.catalog.visit(view);
             ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl View {
+    fn folder(id: i64, path: String, root: String, recursive: bool) -> Self {
+        let title = path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("/")
+            .to_owned();
+        Self {
+            title,
+            root,
+            source: Collection::Folder(id, path, recursive),
+            ..Default::default()
         }
     }
 }

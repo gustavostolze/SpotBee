@@ -9,7 +9,30 @@ pub(crate) fn directory(
     limit: usize,
     offset: usize,
 ) -> Result<(usize, Vec<Entry>)> {
+    if let Directory::Folders(root, path) = kind {
+        let mut stmt=conn.prepare_cached("WITH paths AS (
+            SELECT substr(replace(path,char(92),'/'),length(?2)+1) AS rest
+            FROM tracks WHERE root_id=?1 AND is_missing=0 AND instr(replace(path,char(92),'/'),?2)=1
+        ), children AS (SELECT substr(rest,1,instr(rest,'/')-1) AS child FROM paths WHERE instr(rest,'/')>0)
+        SELECT child,count(*),count(*) OVER() FROM children WHERE instr(lower(child),lower(?3))>0
+        GROUP BY child ORDER BY child COLLATE NOCASE,child LIMIT ?4 OFFSET ?5")?;
+        let mut count = 0;
+        let entries = stmt
+            .query_map(params![root, path, filter, limit, offset], |r| {
+                count = r.get(2)?;
+                Ok(Entry {
+                    id: *root,
+                    name: r.get(0)?,
+                    description: format!("{} faixa(s)", r.get::<_, usize>(1)?),
+                    cover: None,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        return Ok((count, entries));
+    }
     let (sql, id) = match kind {
+        Directory::Folders(..) | Directory::Roots => ("SELECT id,replace(path,char(92),'/'),'Pasta indexada',NULL,count(*) OVER()
+            FROM library_roots WHERE ?1=0 AND instr(lower(path),lower(?2))>0 ORDER BY path LIMIT ?3 OFFSET ?4",0),
         Directory::Albums => ("SELECT al.id,al.title,coalesce(ar.name,'Sem artista') || ' · ' || count(*) || ' faixa(s)',
             max(aw.cache_path),count(*) OVER()
             FROM albums al JOIN tracks t ON t.album_id=al.id AND t.is_missing=0
@@ -62,7 +85,7 @@ macro_rules! collection_sql {
                 $from,
                 " ORDER BY ",
                 $order,
-                " LIMIT ?3 OFFSET ?4"
+                " LIMIT ?5 OFFSET ?6"
             ),
             concat!(
                 "INSERT INTO active(position,track_id) SELECT row_number() OVER(ORDER BY ",
@@ -77,6 +100,12 @@ macro_rules! collection_sql {
 
 fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
     match source {
+        Collection::Folder(id,_,_) => collection_sql!(
+            "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+             WHERE t.is_missing=0 AND t.root_id=?1 AND instr(replace(t.path,char(92),'/'),?3)=1
+             AND (?4 OR instr(substr(replace(t.path,char(92),'/'),length(?3)+1),'/')=0)
+             AND instr(lower(t.title),lower(?2))>0","t.title COLLATE NOCASE,t.id",*id),
         Collection::Album(id) => collection_sql!(
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -97,6 +126,14 @@ fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
     }
 }
 
+fn folder_args(source: &Collection) -> (&str, bool) {
+    if let Collection::Folder(_, path, recursive) = source {
+        (path, *recursive)
+    } else {
+        ("", false)
+    }
+}
+
 pub(crate) fn page(
     conn: &Connection,
     source: &Collection,
@@ -105,10 +142,11 @@ pub(crate) fn page(
     offset: usize,
 ) -> Result<(usize, Vec<LibraryTrack>)> {
     let (select, _, id) = sql(source);
+    let (prefix, recursive) = folder_args(source);
     let mut stmt = conn.prepare_cached(select)?;
     let mut count = 0;
     let rows = stmt
-        .query_map(params![id, filter, limit, offset], |r| {
+        .query_map(params![id, filter, prefix, recursive, limit, offset], |r| {
             count = r.get(14)?;
             map_library_track(r)
         })?
@@ -118,6 +156,9 @@ pub(crate) fn page(
 
 pub(crate) fn capture(conn: &Connection, source: &Collection, filter: &str) -> Result<usize> {
     let (_, insert, id) = sql(source);
+    if let Collection::Folder(_, path, recursive) = source {
+        return Ok(conn.execute(insert, params![id, filter, path, recursive])?);
+    }
     Ok(conn.execute(insert, params![id, filter])?)
 }
 
@@ -136,6 +177,30 @@ mod tests {
           VALUES(1,1,'a',1,1,'x',1,'Um',1,1,5,'wav',0,0),(2,1,'b',1,1,'y',1,'Dois',2,2,5,'wav',0,0);
           INSERT INTO track_artists VALUES(2,1,'featuring',0),(2,1,'composer',1);").unwrap();
         db
+    }
+
+    #[test]
+    fn pastas_usam_indice_sem_confundir_raizes_ou_prefixos() {
+        let db = sample();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO library_roots VALUES(2,'/m2',0,NULL);
+            UPDATE tracks SET path='/m/a%/x' WHERE id=1;
+            UPDATE tracks SET path='/m/a%/sub/y' WHERE id=2;",
+        )
+        .unwrap();
+        assert_eq!(directory(conn, &Directory::Roots, "", 1, 0).unwrap().0, 2);
+        assert_eq!(
+            directory(conn, &Directory::Folders(1, "/m/a%/".into()), "", 10, 0)
+                .unwrap()
+                .1[0]
+                .name,
+            "sub"
+        );
+        for (id, recursive, expected) in [(1, true, 2), (1, false, 1), (2, true, 0)] {
+            let source = Collection::Folder(id, "/m/a%/".into(), recursive);
+            assert_eq!(page(conn, &source, "", 10, 0).unwrap().0, expected);
+        }
     }
 
     #[test]

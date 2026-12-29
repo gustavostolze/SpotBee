@@ -150,10 +150,10 @@ impl App {
             }
         }
         icon(ui, Icon::Folder, rect(24., 179., 23., 23.));
-        self.destinations(ui, left);
+        self.destinations(ui, left, h);
         if !expanded {
             if !self.import.status.is_empty() {
-                let report = area.translate(vec2(0., 138.));
+                let report = area.translate(vec2(0., 184.));
                 label(
                     ui,
                     31.,
@@ -175,14 +175,19 @@ impl App {
             15.,
             SUB,
         );
-        if !self.import.status.is_empty() {
-            label(ui, 24., 350., "IMPORTAÇÃO", 12., MUTED);
+        if !self.import.status.is_empty()
+            && !matches!(
+                self.catalog.view.source,
+                spotibee_core::Collection::Folder(..)
+            )
+        {
+            label(ui, 24., 396., "IMPORTAÇÃO", 12., MUTED);
             let color = if self.import.warning {
                 Color32::LIGHT_RED
             } else {
                 SUB
             };
-            let region = rect(24., 370., left - 46., (h - 392.).max(0.));
+            let region = rect(24., 416., left - 46., (h - 438.).max(0.));
             let text = ui.painter().layout(
                 self.import.status.clone(),
                 FontId::proportional(14.),
@@ -331,13 +336,33 @@ impl App {
         ui.painter()
             .rect_filled(field, 8., Color32::from_rgb(36, 37, 44));
         icon(ui, Icon::Search, rect(field.left() + 12., 31., 20., 20.));
+        let can_search = !self.import.choosing_folder()
+            && !shortcuts::overlay_open(ui.ctx())
+            && ui.input(|i| i.focused);
+        let global = can_search && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::K));
+        let local = can_search && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F));
+        if global {
+            self.catalog.visit(crate::catalog::View {
+                global: true,
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
+        if local {
+            self.catalog.view.local = true;
+        }
+        let local_only = self.catalog.view.local
+            || self.catalog.view.directory.is_some()
+            || self.catalog.view.source != spotibee_core::Collection::Tracks;
         let was_empty = self.catalog.view.query.is_empty();
         let response = ui.put(
             field.shrink2(vec2(43., 8.)),
             TextEdit::singleline(&mut self.catalog.view.query)
                 .font(FontId::proportional(15.))
                 .hint_text(
-                    RichText::new(if field.width() < 380. {
+                    RichText::new(if local_only && !self.catalog.view.global {
+                        "Filtrar nesta coleção"
+                    } else if field.width() < 380. {
                         "Buscar na biblioteca"
                     } else {
                         "Buscar músicas, artistas ou álbuns"
@@ -350,18 +375,23 @@ impl App {
                 .frame(Frame::NONE)
                 .desired_width(width),
         );
+        if global || local {
+            response.request_focus();
+        }
         focus_outline(ui, &response, field);
         if response.changed() {
-            if was_empty {
+            if was_empty && !local_only && !self.catalog.view.global {
                 let query = std::mem::take(&mut self.catalog.view.query);
                 self.catalog.visit(crate::catalog::View {
                     query,
+                    global: true,
                     ..Default::default()
                 });
             }
             self.catalog.refresh(Duration::from_millis(100));
             ui.ctx().request_repaint();
         }
+        self.collection_tools(ui, x, width);
         if self.catalog.view.directory.is_some() {
             self.directory(ui, x, width, h);
             return;
@@ -374,7 +404,15 @@ impl App {
         } else {
             "Músicas"
         };
-        cell(ui, x, x + width - 112., 103., title, 25., WHITE);
+        cell(
+            ui,
+            x,
+            x + width - 112.,
+            if self.catalog.view.global { 112. } else { 103. },
+            title,
+            23.,
+            WHITE,
+        );
         if let spotibee_core::Collection::Artist(id) = self.catalog.view.source {
             let area = rect(x + width - 105., 70., 105., 22.);
             if hit(ui, area, "discography").clicked() {

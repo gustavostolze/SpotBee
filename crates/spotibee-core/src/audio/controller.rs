@@ -53,8 +53,8 @@ enum Step {
 
 type ReaderJob = Box<dyn FnOnce() + Send>;
 
-#[derive(Clone, Copy)]
 enum Edit {
+    Collection(crate::Collection, String, bool),
     Insert(i64, bool),
     Remove(i64),
 }
@@ -272,11 +272,27 @@ impl PlayerController {
         index: usize,
         total: usize,
     ) -> Result<()> {
-        self.start_catalog(config, Some((source, query)), track, index, total)
+        self.start_catalog(config, Some((source, query)), track, index, total, false)
     }
 
     pub fn stage_track(&self, config: AppConfig, track: TrackSummary) -> Result<()> {
-        self.start_catalog(config, None, track, 0, 1)
+        self.start_catalog(config, None, track, 0, 1, true)
+    }
+
+    pub fn enqueue_collection(
+        &self,
+        config: AppConfig,
+        source: crate::Collection,
+        query: String,
+        first: TrackSummary,
+        total: usize,
+        next: bool,
+    ) -> Result<()> {
+        if self.snapshot().queue_len == 0 {
+            self.start_catalog(config, Some((source, query)), first, 0, total, true)
+        } else {
+            self.send(PlayerCommand::Edit(Edit::Collection(source, query, next)))
+        }
     }
 
     fn start_catalog(
@@ -286,8 +302,8 @@ impl PlayerController {
         track: TrackSummary,
         index: usize,
         total: usize,
+        staged: bool,
     ) -> Result<()> {
-        let staged = query.is_none();
         let (requests, input) = mpsc::channel();
         let output = self.cmd_tx.clone();
         let expected = track.id;
@@ -312,6 +328,9 @@ impl PlayerController {
                             .map_err(|e| SpotibeeError::Queue(e.to_string()))
                             .and_then(|q| match edit {
                                 Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
+                                Edit::Collection(source, query, next) => q
+                                    .insert_collection(&source, &query, next)
+                                    .map(|q| (q, false)),
                                 Edit::Remove(id) => q.remove(id),
                             });
                         PlayerCommand::Edited(session, result)

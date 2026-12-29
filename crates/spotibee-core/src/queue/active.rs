@@ -159,17 +159,50 @@ impl ActiveQueue {
         ))
     }
 
-    pub fn insert(&mut self, id: i64, next: bool) -> Result<PlaybackQueue> {
+    pub fn insert_collection(
+        &mut self,
+        source: &crate::Collection,
+        filter: &str,
+        next: bool,
+    ) -> Result<PlaybackQueue> {
+        let position = self.insertion_position(next)?;
         let tx = self.db.conn_mut().transaction()?;
-        let position = if next {
-            tx.query_row(
-                "SELECT coalesce(min(position),?2) FROM active WHERE position>?1 AND manual!=1",
-                params![self.index, self.len],
-                |r| r.get::<_, usize>(0),
-            )?
-        } else {
-            self.len
-        };
+        // Reserva a faixa de posições positivas para a projeção ordenada.
+        tx.execute("UPDATE active SET position=-position-1", [])?;
+        let n = crate::db::browse::capture(&tx, source, filter)?;
+        if n == 0 {
+            return Err(SpotibeeError::Queue("Coleção vazia".into()));
+        }
+        tx.execute(
+            "UPDATE active SET position=-position-?1-1,manual=?2 WHERE position>=0",
+            params![self.len, if next { 1 } else { 2 }],
+        )?;
+        tx.execute(
+            "UPDATE active SET position=CASE
+            WHEN -position-1>=?1 THEN -position-1-?1+?2
+            WHEN -position-1>=?2 THEN -position-1+?3
+            ELSE -position-1 END",
+            params![self.len, position, n],
+        )?;
+        tx.commit()?;
+        self.len += n;
+        self.current()
+    }
+
+    fn insertion_position(&self, next: bool) -> Result<usize> {
+        if !next {
+            return Ok(self.len);
+        }
+        Ok(self.db.conn().query_row(
+            "SELECT coalesce(min(position),?2) FROM active WHERE position>?1 AND manual!=1",
+            params![self.index, self.len],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn insert(&mut self, id: i64, next: bool) -> Result<PlaybackQueue> {
+        let position = self.insertion_position(next)?;
+        let tx = self.db.conn_mut().transaction()?;
         // Desloca em duas etapas para respeitar UNIQUE inclusive nas posições adjacentes.
         tx.execute(
             "UPDATE active SET position=-position-1 WHERE position>=?1",
@@ -329,6 +362,24 @@ mod tests {
         std::fs::create_dir(root).unwrap();
         assert!(q.candidate().is_err());
         assert!(q.page(0).unwrap()[0].track.is_missing);
+    }
+
+    #[test]
+    fn pasta_entra_em_bloco_e_preserva_o_contexto() {
+        let mut q = ActiveQueue::prepare(catalog(4), Some(""), 1, 2).unwrap();
+        q.db.conn()
+            .execute("UPDATE tracks SET path='/m/'||path", [])
+            .unwrap();
+        q.insert_collection(&crate::Collection::Folder(1, "/m/".into(), true), "", true)
+            .unwrap();
+        assert_eq!(
+            q.page(0)
+                .unwrap()
+                .iter()
+                .map(|item| item.track.id)
+                .collect::<Vec<_>>(),
+            [1, 2, 1, 2, 3, 4, 3, 4]
+        );
     }
 
     #[test]

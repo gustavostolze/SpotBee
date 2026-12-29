@@ -83,12 +83,15 @@ pub enum Collection {
     Tracks,
     Artist(i64),
     Album(i64),
+    Folder(i64, String, bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directory {
     Artists,
     Albums,
+    Roots,
+    Folders(i64, String),
     Discography(i64),
 }
 

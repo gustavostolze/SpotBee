@@ -11,6 +11,7 @@ use spotibee_core::{
 const PAGE: usize = 256;
 
 enum Request {
+    Tree(i64, String, usize),
     Page {
         query: String,
         directory: Option<Directory>,
@@ -25,6 +26,7 @@ enum Request {
 }
 
 enum Reply {
+    Tree(Tree),
     Page(Result<Page>),
     Detail(i64, Result<Option<Box<TrackDetail>>>),
     Warning(String),
@@ -95,8 +97,19 @@ impl Page {
     }
 }
 
+#[derive(Default)]
+pub struct Tree {
+    pub path: String,
+    pub offset: usize,
+    pub count: usize,
+    pub entries: Vec<Entry>,
+}
+
 #[derive(Default, Clone)]
 pub struct View {
+    pub root: String,
+    pub global: bool,
+    pub local: bool,
     pub title: String,
     pub directory: Option<Directory>,
     pub source: Collection,
@@ -112,6 +125,8 @@ struct History {
 }
 
 pub struct Catalog {
+    pub tree: Tree,
+    pub recursive: bool,
     pub view: View,
     history: History,
     requests: Sender<Request>,
@@ -147,6 +162,22 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Tree(id, path, offset) => {
+                            match library.directory_page(
+                                &Directory::Folders(id, path.clone()),
+                                "",
+                                32,
+                                offset,
+                            ) {
+                                Ok((count, entries)) => send(Reply::Tree(Tree {
+                                    path,
+                                    entries,
+                                    count,
+                                    offset,
+                                })),
+                                Err(e) => send(Reply::Warning(e.to_string())),
+                            }
+                        }
                         Request::Page {
                             query,
                             directory,
@@ -197,6 +228,8 @@ impl Catalog {
             pending: None,
             refresh_at: Some(Instant::now()),
             view: View::default(),
+            tree: Tree::default(),
+            recursive: true,
             history: History::default(),
             last_click: None,
             reset_scroll: true,
@@ -259,6 +292,14 @@ impl Catalog {
     fn restore(&mut self, view: View) {
         self.refresh(Duration::ZERO);
         self.view = view;
+        self.tree = Tree::default();
+        self.tree_page(0);
+    }
+
+    pub fn tree_page(&mut self, offset: usize) {
+        if let Collection::Folder(id, path, _) = &self.view.source {
+            self.send(Request::Tree(*id, path.clone(), offset));
+        }
     }
 
     pub fn refresh(&mut self, delay: Duration) {
@@ -307,6 +348,12 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Tree(tree) => {
+                    if matches!(&self.view.source,Collection::Folder(_,path,_) if path==&tree.path)
+                    {
+                        self.tree = tree;
+                    }
+                }
                 Reply::Page(page) => {
                     if self.pending.take() == Some(self.revision) {
                         match page {
