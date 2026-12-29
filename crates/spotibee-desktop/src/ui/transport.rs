@@ -113,12 +113,28 @@ impl App {
             .and_then(|d| d.artwork_cache_path.as_deref());
         cover(ui, &mut self.artwork, path, rect(24., y + 18., 60., 60.));
         if let Some(track) = current {
+            let plus = rect(title_end - 32., y + 22., 30., 30.);
+            let add =
+                hit(ui, plus, "add_playlist").on_hover_text("Adicionar à playlist ou Favoritas");
+            focus_outline(ui, &add, plus);
+            ui.painter()
+                .circle_stroke(plus.center(), 10., Stroke::new(1.5, SUB));
+            for d in [vec2(5., 0.), vec2(0., 5.)] {
+                ui.painter().line_segment(
+                    [plus.center() - d, plus.center() + d],
+                    Stroke::new(1.6, SUB),
+                );
+            }
+            if add.clicked() {
+                self.catalog.picker(true, Some(track.id));
+            }
+            let title_end = title_end - 35.;
             let title = ui.interact(
                 rect(99., y + 24., title_end - 99., 25.),
                 ui.make_persistent_id("playing_title"),
                 Sense::CLICK,
             );
-            let menu = rows::menu(&title);
+            let menu = rows::menu(&title, true);
             cell(ui, 99., title_end, y + 37., &track.title, 16., WHITE);
             cell(
                 ui,
@@ -132,6 +148,7 @@ impl App {
             if let Some(choice) = menu {
                 let controller = &self.player.controller;
                 match choice {
+                    rows::Action::Playlist => self.catalog.picker(true, Some(track.id)),
                     rows::Action::Play => {
                         if stopped {
                             self.player.command(controller.resume());

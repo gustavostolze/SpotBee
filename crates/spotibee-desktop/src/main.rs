@@ -4,6 +4,7 @@ mod artwork;
 mod catalog;
 mod import;
 mod player;
+mod playlists;
 mod ui;
 
 use std::path::PathBuf;

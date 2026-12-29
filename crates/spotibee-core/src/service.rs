@@ -145,6 +145,34 @@ impl LibraryService {
         library_repo::create_playlist(self.db.conn(), name, description)
     }
 
+    pub fn create_with_track(&self, name: &str, track: i64) -> Result<i64> {
+        library_repo::create_with_track(self.db.conn(), name, track)
+    }
+
+    /// Retorna false quando uma repetição precisa de confirmação.
+    pub fn append_checked(&self, id: i64, track: i64, allow_duplicate: bool) -> Result<bool> {
+        library_repo::append_checked(self.db.conn(), id, track, allow_duplicate)
+    }
+
+    pub fn is_favorite(&self, id: i64) -> Result<bool> {
+        Ok(self.db.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM favorites WHERE track_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_favorite(&self, id: i64, enabled: bool) -> Result<()> {
+        if enabled {
+            self.db.conn().execute("INSERT INTO favorites(track_id,added_at) VALUES(?1,?2) ON CONFLICT(track_id) DO NOTHING",rusqlite::params![id,crate::db::unix_timestamp_secs()])?;
+        } else {
+            self.db
+                .conn()
+                .execute("DELETE FROM favorites WHERE track_id=?1", [id])?;
+        }
+        Ok(())
+    }
+
     pub fn playlist_by_id(&self, id: i64) -> Result<Option<PlaylistSummary>> {
         library_repo::playlist_by_id(self.db.conn(), id)
     }
@@ -221,5 +249,32 @@ impl LibraryService {
     /// Carrega o último estado salvo do player.
     pub fn load_playback_state(&self) -> Result<PlaybackState> {
         queue_repo::load_playback_state(self.db.conn())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn criacao_atomica_duplicatas_e_favoritas() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        assert!(lib.create_with_track("Lista", 7).is_err());
+        assert!(lib.list_playlists().unwrap().is_empty());
+        lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+            VALUES(7,1,'a',1,1,'x',1,'A',1,'wav',0,0)").unwrap();
+        let id = lib.create_with_track("Lista", 7).unwrap();
+        assert!(!lib.append_checked(id, 7, false).unwrap());
+        assert!(lib.append_checked(id, 7, true).unwrap());
+        for _ in 0..2 {
+            lib.set_favorite(7, true).unwrap();
+        }
+        assert!(lib.is_favorite(7).unwrap());
+        lib.set_favorite(7, false).unwrap();
+        assert!(!lib.is_favorite(7).unwrap());
+        assert_eq!(lib.playlist_by_id(id).unwrap().unwrap().track_count, 2);
+        assert_eq!(lib.get_track_detail(7).unwrap().unwrap().rating, None);
     }
 }

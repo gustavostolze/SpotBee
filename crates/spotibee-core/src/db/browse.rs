@@ -31,6 +31,7 @@ pub(crate) fn directory(
         return Ok((count, entries));
     }
     let (sql, id) = match kind {
+        Directory::Playlists => ("SELECT p.id,p.name,printf('%d faixa(s)',count(pt.id)),NULL,count(*) OVER() FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE ?1=0 AND instr(lower(p.name),lower(?2))>0 GROUP BY p.id ORDER BY p.name COLLATE NOCASE,p.id LIMIT ?3 OFFSET ?4",0),
         Directory::Folders(..) | Directory::Roots => ("SELECT id,replace(path,char(92),'/'),'Pasta indexada',NULL,count(*) OVER()
             FROM library_roots WHERE ?1=0 AND instr(lower(path),lower(?2))>0 ORDER BY path LIMIT ?3 OFFSET ?4",0),
         Directory::Albums => ("SELECT al.id,al.title,coalesce(ar.name,'Sem artista') || ' · ' || count(*) || ' faixa(s)',

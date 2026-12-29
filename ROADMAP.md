@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.5.1 concluída. A próxima entrega é a **2.5.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.5.2 concluída. A próxima entrega é a **2.5.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -295,7 +295,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 #### 2.5 — Playlists e ocorrências
 
 - [x] **2.5.1** Dar identidade estável às ocorrências e consultar playlists por ID com paginação e data de inclusão.
-- [ ] **2.5.2** Listar na lateral, criar vazia ou com faixa, adicionar pelo menu e pelo ⊕. Integrar Favoritas.
+- [x] **2.5.2** Listar na lateral, criar vazia ou com faixa, adicionar pelo menu e pelo ⊕. Integrar Favoritas.
 - [ ] **2.5.3** Exibir página de playlist e remover uma ocorrência específica. Integrar a busca e a criação a partir de pasta.
 - [ ] **2.5.4** Editar título, descrição e capa, com opção de restaurar o mosaico.
 
@@ -304,6 +304,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **Riscos e testes.** Migrar uma base da versão 0003, testar rollback de criação com faixa, nomes ambíguos, inclusões no mesmo segundo, renomeação e capas inválidas ou compartilhadas.
 
 **2.5.1 concluída** — Migração 0004 preservou lacunas, datas iguais, posições e duplicatas. Índice de playlist e posição confirmado por EXPLAIN, foreign_key_check sem erros. CLI releu 1, 1, 2 da base temporária 0003. Testados nomes ambíguos e Rust 1.89. Formatação, Clippy e 74 testes passaram no Linux.
+
+**2.5.2 concluída** — Migração 0005 mantém Favoritas única e independente da avaliação. Seletor paginado de 32 itens. Xvfb confirmou criação vazia, confirmação de duplicata e inclusão em Favoritas pelo ⊕. SQLite em memória cobriu rollback de criação com faixa e repetição autorizada. Formatação, Clippy e 75 testes passaram no Linux.
 
 #### 2.6 — Avaliações, ordenação e reordenação
 
@@ -391,4 +393,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.5.2.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Listar na lateral, criar vazia ou com faixa, adicionar pelo menu e pelo ⊕. Integrar Favoritas.
+**Próximo passo previsto · 2.5.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Exibir página de playlist e remover uma ocorrência específica. Integrar a busca e a criação a partir de pasta.

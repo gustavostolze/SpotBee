@@ -90,6 +90,7 @@ pub enum Collection {
 pub enum Directory {
     Artists,
     Albums,
+    Playlists,
     Roots,
     Folders(i64, String),
     Discography(i64),

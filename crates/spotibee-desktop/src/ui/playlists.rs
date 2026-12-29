@@ -1,0 +1,170 @@
+use super::*;
+use crate::playlists::{Lists, Task};
+
+fn pagination(ui: &mut Ui, lists: &Lists) -> Option<usize> {
+    let mut offset = None;
+    if lists.total > 32 {
+        ui.horizontal(|ui| {
+            if ui.add_enabled(lists.offset > 0, Button::new("‹")).clicked() {
+                offset = Some(lists.offset.saturating_sub(32));
+            }
+            ui.label(format!(
+                "{} / {}",
+                lists.offset / 32 + 1,
+                lists.total.div_ceil(32)
+            ));
+            if ui
+                .add_enabled(lists.offset + 32 < lists.total, Button::new("›"))
+                .clicked()
+            {
+                offset = Some(lists.offset + 32);
+            }
+        });
+    }
+    offset
+}
+
+impl App {
+    pub(super) fn playlist_side(&mut self, ui: &mut Ui, left: f32, h: f32) {
+        let expanded = left > RAIL;
+        let add = rect(left - 54., if h < 390. { 18. } else { 350. }, 34., 34.);
+        if h >= 390. && expanded {
+            label(ui, 22., 367., "PLAYLISTS", 12., MUTED);
+        }
+        let r = hit(ui, add, "Nova playlist").on_hover_text("Nova playlist");
+        label(ui, add.left() + 8., add.center().y, "+", 24., GOLD);
+        focus_outline(ui, &r, add);
+        if r.clicked() {
+            self.catalog.picker(true, None);
+        }
+        if !expanded
+            || h <= 410.
+            || matches!(
+                self.catalog.view.source,
+                spotibee_core::Collection::Folder(..)
+            )
+        {
+            return;
+        }
+        let body = rect(16., 391., left - 27., h - 400.);
+        let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        list.shrink_clip_rect(body);
+        let lists = &self.catalog.lists;
+        let mut offset = None;
+        ScrollArea::vertical()
+            .id_salt("playlists")
+            .show(&mut list, |ui| {
+                ui.label(RichText::new("Favoritas").color(GOLD).size(15.));
+                for entry in &lists.entries {
+                    ui.add(Label::new(RichText::new(&entry.name).size(14.).color(SUB)).truncate())
+                        .on_hover_text(&entry.description);
+                }
+                offset = pagination(ui, lists);
+                if !self.import.status.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(&self.import.status).color(if self.import.warning {
+                            Color32::LIGHT_RED
+                        } else {
+                            SUB
+                        }),
+                    );
+                }
+            });
+        if let Some(offset) = offset {
+            self.catalog.list_page(offset);
+        }
+    }
+
+    pub(super) fn playlist_dialog(&mut self, ctx: &Context) {
+        let lists = &mut self.catalog.lists;
+        if !lists.dialog {
+            return;
+        }
+        let mut task = None;
+        let mut page = None;
+        let response = Modal::new(Id::unique("playlist_dialog")).show(ctx, |ui| {
+            ui.set_width(330.);
+            ui.heading(if lists.track.is_some() {
+                "Adicionar à playlist"
+            } else {
+                "Nova playlist"
+            });
+            if let Some(error) = &lists.error {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            ui.add_enabled_ui(!lists.busy || lists.confirm.is_none(), |ui| {
+                if let Some((id, track)) = lists.confirm {
+                    ui.label("A faixa já está nesta playlist. Adicionar outra vez?");
+                    if ui.button("Adicionar novamente").clicked() {
+                        task = Some(Task::Append(id, track, true));
+                    }
+                    return;
+                }
+                if let Some(track) = lists.track {
+                    if ui
+                        .add_enabled(
+                            !lists.busy,
+                            Button::new(if lists.favorite {
+                                "Retirar das Favoritas"
+                            } else {
+                                "Incluir nas Favoritas"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        task = Some(Task::Favorite(track, !lists.favorite));
+                    }
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut lists.query)
+                                .hint_text("Buscar playlist")
+                                .desired_width(320.),
+                        )
+                        .changed()
+                    {
+                        page = Some(0);
+                    }
+                    ScrollArea::vertical().max_height(146.).show(ui, |ui| {
+                        for entry in &lists.entries {
+                            if ui
+                                .add_enabled(!lists.busy, Button::new(&entry.name).truncate())
+                                .clicked()
+                            {
+                                task = Some(Task::Append(entry.id, track, false));
+                            }
+                        }
+                    });
+                    if let Some(offset) = pagination(ui, lists) {
+                        page = Some(offset);
+                    }
+                    ui.separator();
+                }
+                ui.add(
+                    TextEdit::singleline(&mut lists.name)
+                        .hint_text("Nome da nova playlist")
+                        .desired_width(320.),
+                );
+                if ui
+                    .add_enabled(
+                        !lists.busy && !lists.name.trim().is_empty(),
+                        Button::new("Criar playlist"),
+                    )
+                    .clicked()
+                {
+                    task = Some(Task::Create(lists.name.clone(), lists.track));
+                }
+            });
+            if ui.button("Cancelar").clicked() {
+                ui.close();
+            }
+        });
+        if response.should_close() {
+            self.catalog.picker(false, None);
+        } else if let Some(task) = task {
+            self.catalog.playlist(task);
+        } else if let Some(offset) = page {
+            self.catalog.list_page(offset);
+        }
+    }
+}

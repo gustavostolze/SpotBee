@@ -948,6 +948,41 @@ pub fn occurrences(
 
 pub fn add_track_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let position = append_track(&tx, playlist_id, track_id)?;
+    tx.commit()?;
+    Ok(position)
+}
+
+pub(crate) fn create_with_track(conn: &Connection, name: &str, track_id: i64) -> Result<i64> {
+    let tx = conn.unchecked_transaction()?;
+    let id = create_playlist(&tx, name, None)?;
+    append_track(&tx, id, track_id)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn append_checked(
+    conn: &Connection,
+    id: i64,
+    track: i64,
+    allow_duplicate: bool,
+) -> Result<bool> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if !allow_duplicate
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)",
+            params![id, track],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(false);
+    }
+    append_track(&tx, id, track)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+fn append_track(tx: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {
     let now = unix_timestamp_secs();
     let next_pos: i64 = tx
         .query_row(
@@ -966,8 +1001,6 @@ pub fn add_track_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64)
         "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
         params![now, playlist_id],
     )?;
-    tx.commit()?;
-
     Ok(usize::try_from(next_pos).unwrap_or(0))
 }
 

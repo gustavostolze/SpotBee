@@ -10,16 +10,21 @@ pub(super) enum Action {
     Artist(i64),
     Album(i64),
     Enqueue(bool),
+    Playlist,
 }
 
-pub(super) fn menu(response: &Response) -> Option<Action> {
+pub(super) fn menu(response: &Response, track: bool) -> Option<Action> {
     let mut action = None;
     response.container_context_menu(|ui| {
         for (label, choice) in [
             ("Reproduzir agora", Action::Play),
             ("Tocar a seguir", Action::Enqueue(true)),
             ("Adicionar ao fim da fila", Action::Enqueue(false)),
+            ("Adicionar à playlist ou Favoritas", Action::Playlist),
         ] {
+            if !track && choice == Action::Playlist {
+                continue;
+            }
             if ui.button(label).clicked() {
                 action = Some(choice);
                 ui.close();
@@ -174,7 +179,7 @@ pub(super) fn draw(
         FontId::proportional(14.),
         MUTED,
     );
-    if let Some(action) = menu(&row) {
+    if let Some(action) = menu(&row, true) {
         return action;
     }
     if play.clicked() {

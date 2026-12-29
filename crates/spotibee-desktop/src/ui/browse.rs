@@ -76,7 +76,7 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        if left > RAIL && h > 400. {
+        if left > RAIL && h > 410. {
             self.tree(ui, left, h);
         }
     }
@@ -86,7 +86,7 @@ impl App {
             return;
         };
         let tree = &self.catalog.tree;
-        let body = rect(12., 352., left - 22., h - 360.);
+        let body = rect(12., 395., left - 22., h - 402.);
         let mut list = ui.new_child(UiBuilder::new().max_rect(body));
         list.shrink_clip_rect(body);
         let mut target = None;
@@ -170,7 +170,7 @@ impl App {
                 Sense::click(),
             )
             .on_hover_text(&path);
-        if let Some(action) = rows::menu(&title)
+        if let Some(action) = rows::menu(&title, false)
             && let Some(first) = self.catalog.first()
         {
             match action {

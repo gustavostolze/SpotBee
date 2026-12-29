@@ -8,9 +8,12 @@ use spotibee_core::{
     AppConfig, Collection, Directory, Entry, LibraryService, LibraryTrack, Result, TrackDetail,
 };
 
+use crate::playlists::{Lists, Task, Update};
+
 const PAGE: usize = 256;
 
 enum Request {
+    Playlist(Task),
     Tree(i64, String, usize),
     Page {
         query: String,
@@ -26,6 +29,7 @@ enum Request {
 }
 
 enum Reply {
+    Playlist(Result<Update>),
     Tree(Tree),
     Page(Result<Page>),
     Detail(i64, Result<Option<Box<TrackDetail>>>),
@@ -125,6 +129,7 @@ struct History {
 }
 
 pub struct Catalog {
+    pub lists: Lists,
     pub tree: Tree,
     pub recursive: bool,
     pub view: View,
@@ -162,6 +167,7 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Playlist(task) => send(Reply::Playlist(task.run(&library))),
                         Request::Tree(id, path, offset) => {
                             match library.directory_page(
                                 &Directory::Folders(id, path.clone()),
@@ -215,11 +221,14 @@ impl Catalog {
                     }
                 }
             })?;
-        Ok(Self::connect(requests, replies))
+        let mut catalog = Self::connect(requests, replies);
+        catalog.list_page(0);
+        Ok(catalog)
     }
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            lists: Lists::default(),
             requests,
             replies,
             page: Page::default(),
@@ -238,6 +247,30 @@ impl Catalog {
             error: None,
             warning: None,
         }
+    }
+
+    pub fn playlist(&mut self, task: Task) {
+        self.lists.busy = true;
+        self.lists.error = None;
+        self.send(Request::Playlist(task));
+    }
+
+    pub fn list_page(&mut self, offset: usize) {
+        self.lists.offset = offset;
+        self.playlist(Task::List(
+            self.lists.query.clone(),
+            offset,
+            self.lists.track,
+        ));
+    }
+
+    pub fn picker(&mut self, dialog: bool, track: Option<i64>) {
+        self.lists = Lists {
+            dialog,
+            track,
+            ..Default::default()
+        };
+        self.list_page(0);
     }
 
     pub fn first(&self) -> Option<&spotibee_core::TrackSummary> {
@@ -348,6 +381,12 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Playlist(result) => {
+                    if self.lists.apply(result) {
+                        self.picker(false, None);
+                        ctx.request_repaint();
+                    }
+                }
                 Reply::Tree(tree) => {
                     if matches!(&self.view.source,Collection::Folder(_,path,_) if path==&tree.path)
                     {

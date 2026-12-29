@@ -2,6 +2,7 @@ mod browse;
 mod icons;
 mod panels;
 pub(super) use panels::Panels;
+mod playlists;
 mod queue;
 mod rows;
 mod shortcuts;
@@ -102,12 +103,15 @@ impl App {
         );
         self.draw_panels(ui, w, h, layout);
         self.controls(ui, w, h);
+        self.playlist_dialog(ui.ctx());
         self.shortcuts(ui, keyboard);
     }
 
     fn nav(&mut self, ui: &mut Ui, h: f32, left: f32) {
         ui.painter().rect_filled(rect(0., 0., left, h), 0., PANEL);
-        icon(ui, Icon::Logo, rect(21., 23., 34., 34.));
+        if h >= 390. || left > RAIL {
+            icon(ui, Icon::Logo, rect(21., 23., 34., 34.));
+        }
         let expanded = left > RAIL;
         if expanded {
             label(ui, 63., 39., "Spotibee", 25., WHITE);
@@ -151,55 +155,30 @@ impl App {
         }
         icon(ui, Icon::Folder, rect(24., 179., 23., 23.));
         self.destinations(ui, left, h);
-        if !expanded {
-            if !self.import.status.is_empty() {
-                let report = area.translate(vec2(0., 184.));
-                label(
-                    ui,
-                    31.,
-                    report.center().y,
-                    if self.import.warning { "!" } else { "i" },
-                    17.,
-                    GOLD,
-                );
-                ui.interact(report, ui.make_persistent_id("report"), Sense::hover())
-                    .on_hover_text(&self.import.status);
-            }
-            return;
-        }
-        label(
-            ui,
-            59.,
-            190.,
-            if busy { "Aguarde…" } else { "Importar pasta" },
-            15.,
-            SUB,
-        );
-        if !self.import.status.is_empty()
-            && !matches!(
-                self.catalog.view.source,
-                spotibee_core::Collection::Folder(..)
-            )
-        {
-            label(ui, 24., 396., "IMPORTAÇÃO", 12., MUTED);
-            let color = if self.import.warning {
-                Color32::LIGHT_RED
-            } else {
-                SUB
-            };
-            let region = rect(24., 416., left - 46., (h - 438.).max(0.));
-            let text = ui.painter().layout(
-                self.import.status.clone(),
-                FontId::proportional(14.),
-                color,
-                region.width(),
+        if expanded {
+            label(
+                ui,
+                59.,
+                190.,
+                if busy { "Aguarde…" } else { "Importar pasta" },
+                15.,
+                SUB,
             );
-            ui.painter()
-                .with_clip_rect(region)
-                .galley(region.min, text, color);
-            ui.interact(region, ui.scope_id().with("report"), Sense::hover())
+        }
+        if !self.import.status.is_empty() {
+            let flag = rect(left - 37., 176., 22., 26.);
+            label(
+                ui,
+                flag.left(),
+                189.,
+                if self.import.warning { "!" } else { "i" },
+                14.,
+                GOLD,
+            );
+            ui.interact(flag, ui.make_persistent_id("report"), Sense::hover())
                 .on_hover_text(&self.import.status);
         }
+        self.playlist_side(ui, left, h);
     }
 
     fn now(&mut self, ui: &Ui, w: f32, h: f32, right: f32) {
@@ -582,6 +561,7 @@ impl App {
                         };
                         self.player.command(result);
                     }
+                    rows::Action::Playlist => self.catalog.picker(true, Some(item.track.id)),
                     rows::Action::Toggle => self.perform(transport::Action::Toggle),
                     rows::Action::None => continue,
                     rows::Action::Artist(id) => {
