@@ -14,7 +14,7 @@ pub use audio::PlayerController;
 pub use config::AppConfig;
 pub use error::{Result, SpotibeeError};
 pub use model::{
-    ArtistRole, Artwork, AudioProperties, ExtraTag, LibraryRoot, ListTracksFilter,
+    ArtistRole, Artwork, AudioProperties, ExtraTag, LibraryRoot, LibraryTrack, ListTracksFilter,
     PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, PlaylistSummary, QueueItem,
     RepeatMode, ReplayGain, ScanProgress, ScanReport, TrackArtist, TrackDetail, TrackSummary,
 };

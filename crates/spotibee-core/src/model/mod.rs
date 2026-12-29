@@ -9,5 +9,6 @@ pub use playback::{
     PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, QueueItem, RepeatMode,
 };
 pub use track::{
-    ArtistRole, AudioProperties, ExtraTag, ReplayGain, TrackArtist, TrackDetail, TrackSummary,
+    ArtistRole, AudioProperties, ExtraTag, LibraryTrack, ReplayGain, TrackArtist, TrackDetail,
+    TrackSummary,
 };

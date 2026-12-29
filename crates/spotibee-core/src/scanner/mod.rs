@@ -104,6 +104,7 @@ impl<'a> LibraryScanner<'a> {
                 Ok(e) => e,
                 Err(err) => {
                     warn!(error = %err, "falha ao acessar entrada durante varredura");
+                    report.first_error.get_or_insert_with(|| err.to_string());
                     report.failed += 1;
                     continue;
                 }
@@ -142,6 +143,10 @@ impl<'a> LibraryScanner<'a> {
                 }
                 Err(err) => {
                     warn!(path = %path.display(), error = %err, "arquivo ignorado por erro de leitura");
+                    report.first_error.get_or_insert_with(|| match &err {
+                        SpotibeeError::Metadata { .. } => err.to_string(),
+                        _ => format!("{}: {err}", path.display()),
+                    });
                     report.failed += 1;
                 }
             }
@@ -431,6 +436,13 @@ mod tests {
         fs::write(&track, b"bad").unwrap();
         for prune in [false, true] {
             let report = scan(&mut service, prune);
+            assert!(
+                report
+                    .first_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("alpha-beta.wav")
+            );
             assert_eq!((report.failed, report.missing, report.pruned), (1, 0, 0));
             assert_eq!(service.search_tracks("alpha beta", 1).unwrap()[0].id, id);
             assert_eq!(service.get_playlist_tracks("teste").unwrap()[0].id, id);

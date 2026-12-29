@@ -18,6 +18,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         sql: include_str!("../../migrations/0002_artwork_source.sql"),
     },
+    Migration {
+        version: 3,
+        sql: include_str!("../../migrations/0003_library_title.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

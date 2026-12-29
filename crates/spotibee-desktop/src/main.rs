@@ -1,0 +1,86 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod artwork;
+mod catalog;
+mod import;
+mod player;
+mod ui;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::Parser;
+use eframe::egui::{self, ViewportBuilder};
+use spotibee_core::AppConfig;
+use tracing_subscriber::EnvFilter;
+
+use artwork::Artwork;
+use catalog::Catalog;
+use import::Import;
+use player::Player;
+
+#[derive(Parser)]
+#[command(version, about = "Spotibee · Biblioteca de músicas locais")]
+struct Args {
+    /// Diretório alternativo para o banco e o cache de capas, como na CLI.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+}
+
+fn main() -> eframe::Result {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let args = Args::parse();
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([1280., 800.])
+            .with_min_inner_size([980., 640.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Spotibee",
+        options,
+        Box::new(move |cc| {
+            let config = match args.data_dir {
+                Some(dir) => AppConfig::from_base_dir(dir),
+                None => AppConfig::from_system_dirs()?,
+            };
+            Ok(Box::new(App {
+                catalog: Catalog::new(config.clone(), cc.egui_ctx.clone())?,
+                artwork: Artwork::new(cc.egui_ctx.clone())?,
+                player: Player::new(cc.egui_ctx.clone())?,
+                import: Import::default(),
+                config,
+            }))
+        }),
+    )
+}
+
+struct App {
+    config: AppConfig,
+    catalog: Catalog,
+    artwork: Artwork,
+    player: Player,
+    import: Import,
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        if self.import.poll() {
+            self.artwork.retry_failures();
+            self.catalog.refresh(Duration::ZERO);
+            if let Some(track) = &self.player.snapshot.current_track {
+                self.catalog.show_detail(track.id, false);
+            }
+        }
+        self.import.handle_close(ui.ctx());
+        self.catalog.poll(ui.ctx());
+        self.player.poll(ui.ctx(), &mut self.catalog);
+        self.artwork.poll(ui.ctx());
+        self.draw(ui);
+    }
+}

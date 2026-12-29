@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use crate::config::AppConfig;
@@ -5,8 +6,8 @@ use crate::db::Database;
 use crate::db::{library_repo, queue_repo};
 use crate::error::{Result, SpotibeeError};
 use crate::model::{
-    ListTracksFilter, PlaybackState, PlaylistSummary, QueueItem, ScanProgress, ScanReport,
-    TrackDetail, TrackSummary,
+    LibraryTrack, ListTracksFilter, PlaybackState, PlaylistSummary, QueueItem, ScanProgress,
+    ScanReport, TrackDetail, TrackSummary,
 };
 use crate::scanner::{LibraryScanner, ScanOptions};
 
@@ -14,6 +15,7 @@ use crate::scanner::{LibraryScanner, ScanOptions};
 /// Todas as UIs (CLI, Desktop, Android) devem consultar e mutar a biblioteca exclusivamente por aqui.
 pub struct LibraryService {
     db: Database,
+    ranking: RefCell<Option<(String, i64)>>,
     artwork_cache_dir: PathBuf,
 }
 
@@ -24,6 +26,7 @@ impl LibraryService {
         let db = Database::open(config.db_path())?;
         Ok(Self {
             db,
+            ranking: RefCell::default(),
             artwork_cache_dir: config.artwork_cache_dir().to_path_buf(),
         })
     }
@@ -33,6 +36,7 @@ impl LibraryService {
         let db = Database::open_in_memory()?;
         Ok(Self {
             db,
+            ranking: RefCell::default(),
             artwork_cache_dir,
         })
     }
@@ -47,6 +51,7 @@ impl LibraryService {
     where
         F: FnMut(ScanProgress),
     {
+        self.ranking.get_mut().take();
         LibraryScanner::new(&mut self.db, &self.artwork_cache_dir).scan(path, options, on_progress)
     }
 
@@ -58,6 +63,45 @@ impl LibraryService {
     /// Busca instantânea via índice `FTS5`.
     pub fn search_tracks(&self, query: &str, limit: u32) -> Result<Vec<TrackSummary>> {
         library_repo::search_tracks(self.db.conn(), query, limit)
+    }
+
+    /// Conta as faixas disponíveis na mesma visão de `track_page`.
+    pub fn count_tracks(&self, query: &str) -> Result<usize> {
+        library_repo::count_tracks(self.db.conn(), query)
+    }
+
+    /// Catálogo por título quando a busca está vazia, ou resultados FTS5 por relevância.
+    pub fn track_page(
+        &self,
+        query: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<LibraryTrack>> {
+        let conn = self.db.conn();
+        if offset > 0 && self.prepare_search(query)? {
+            return library_repo::ranked_page(conn, limit, offset);
+        }
+        library_repo::track_page(conn, query, limit, offset)
+    }
+
+    /// Permite preparar as páginas seguintes após entregar a primeira ao consumidor.
+    pub fn prepare_search(&self, query: &str) -> Result<bool> {
+        let fts = library_repo::build_fts_query(query);
+        if fts.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.db.conn();
+        let version = conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
+        let mut ranking = self.ranking.borrow_mut();
+        if !ranking
+            .as_ref()
+            .is_some_and(|(key, v)| key == &fts && *v == version)
+        {
+            ranking.take();
+            library_repo::rank_tracks(conn, &fts)?;
+            *ranking = Some((fts, version));
+        }
+        Ok(true)
     }
 
     /// Obtém resumo de uma faixa pelo ID.

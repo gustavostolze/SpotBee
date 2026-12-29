@@ -72,5 +72,7 @@ pub struct ScanReport {
     pub missing: u64,
     pub pruned: u64,
     pub failed: u64,
+    /// Uma amostra para diagnóstico, mesmo que haja milhares de falhas.
+    pub first_error: Option<String>,
     pub elapsed: Duration,
 }

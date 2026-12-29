@@ -88,6 +88,13 @@ pub struct TrackSummary {
     pub is_missing: bool,
 }
 
+/// Linha do catálogo. Só a referência à capa é carregada durante a paginação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryTrack {
+    pub track: TrackSummary,
+    pub artwork_cache_path: Option<PathBuf>,
+}
+
 /// Visão completa de uma faixa, incluindo relações N:N, capa e estatísticas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackDetail {

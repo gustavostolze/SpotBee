@@ -63,6 +63,13 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
         .unwrap();
     assert_eq!(r1.added, 2);
     assert_eq!(r1.failed, 0);
+    let mut scanned = 0;
+    let repeated = service
+        .scan_directory(&music_dir, ScanOptions::default(), |progress| {
+            scanned = progress.scanned_files;
+        })
+        .unwrap();
+    assert_eq!((scanned, repeated.added, repeated.unchanged), (2, 0, 2));
 
     // Listagem paginada e busca instantânea via FTS5.
     let all = service
@@ -126,6 +133,10 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
     drop(service);
 
     let reopened = LibraryService::open(&config).unwrap();
+    assert_eq!(reopened.count_tracks("").unwrap(), 2);
+    let found = reopened.track_page("nebu", 1, 0).unwrap();
+    assert_eq!(found[0].track.id, nebulosa_id);
+    assert_eq!(found[0].artwork_cache_path.as_ref(), Some(&cover_path));
     assert_eq!(reopened.load_queue().unwrap().len(), 2);
     let page = reopened.load_queue_page(1, 1).unwrap();
     assert_eq!(page.len(), 1);
@@ -135,4 +146,42 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
     assert_eq!(state.current_position, Some(1));
     assert_eq!(state.seek_ms, 150);
     assert_eq!(state.repeat_mode, RepeatMode::All);
+}
+
+#[test]
+fn ranking_paginado_preserva_ordem_e_invalida_apos_scan_externo() {
+    let tmp = tempdir().unwrap();
+    let config = AppConfig::from_base_dir(tmp.path().join("db"));
+    let folder = tmp.path().join("music");
+    fs::create_dir(&folder).unwrap();
+    for (i, name) in ["Teste C", "Teste B", "Teste A"].iter().enumerate() {
+        write_wav(
+            &folder.join(format!("{name}.wav")),
+            44100,
+            300. + i as f32 * 50.,
+            0.1,
+        );
+    }
+    let mut writer = LibraryService::open(&config).unwrap();
+    writer
+        .scan_directory(&folder, ScanOptions::default(), |_| {})
+        .unwrap();
+    let reader = LibraryService::open(&config).unwrap();
+    let expected = reader.search_tracks("teste", 10).unwrap();
+    assert!(reader.prepare_search("teste").unwrap());
+    for (i, track) in expected.iter().enumerate() {
+        assert_eq!(&reader.track_page("teste", 1, i).unwrap()[0].track, track);
+    }
+    fs::rename(folder.join("Teste B.wav"), folder.join("Teste D.wav")).unwrap();
+    writer
+        .scan_directory(&folder, ScanOptions::default(), |_| {})
+        .unwrap();
+    assert_eq!(
+        reader.track_page("teste", 1, 1).unwrap()[0].track.title,
+        "Teste C"
+    );
+    assert_eq!(
+        reader.track_page("teste", 1, 2).unwrap()[0].track.id,
+        expected[1].id
+    );
 }

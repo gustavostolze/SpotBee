@@ -1,0 +1,348 @@
+use std::ops::Range;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::Context;
+use spotibee_core::{AppConfig, LibraryService, LibraryTrack, Result, TrackDetail};
+
+const PAGE: usize = 256;
+
+enum Request {
+    Page {
+        query: String,
+        offset: usize,
+        count: Option<usize>,
+    },
+    Detail {
+        id: i64,
+        played: bool,
+    },
+}
+
+enum Reply {
+    Page(Result<Page>),
+    Detail(i64, Result<Option<Box<TrackDetail>>>),
+    Warning(String),
+    Unavailable(String),
+}
+
+#[derive(Default)]
+struct Page {
+    count: usize,
+    offset: usize,
+    rows: Vec<LibraryTrack>,
+}
+
+impl Page {
+    fn read(
+        library: &LibraryService,
+        query: &str,
+        offset: usize,
+        count: Option<usize>,
+    ) -> Result<Self> {
+        let rows = library.track_page(query, PAGE, offset)?;
+        let count = match count {
+            Some(n) => n,
+            None if rows.len() < PAGE => rows.len(),
+            None => library.count_tracks(query)?,
+        };
+        Ok(Self {
+            count,
+            offset,
+            rows,
+        })
+    }
+
+    fn needs_page(&self, visible: Range<usize>) -> Option<usize> {
+        let end = self.offset + self.rows.len();
+        let near_start = self.offset > 0 && visible.start < self.offset + PAGE / 8;
+        let near_end = end < self.count && visible.end + PAGE / 8 > end;
+        if near_start || near_end {
+            let offset = visible
+                .start
+                .saturating_sub(PAGE / 2)
+                .min(self.count.saturating_sub(PAGE));
+            return (offset != self.offset).then_some(offset);
+        }
+        None
+    }
+}
+
+pub struct Catalog {
+    requests: Sender<Request>,
+    replies: Receiver<Reply>,
+    page: Page,
+    first: Option<spotibee_core::TrackSummary>,
+    revision: u64,
+    pending: Option<u64>,
+    refresh_at: Option<Instant>,
+    pub query: String,
+    pub reset_scroll: bool,
+    pub detail: Option<Box<TrackDetail>>,
+    detail_id: Option<i64>,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+}
+
+impl Catalog {
+    pub fn new(config: AppConfig, ctx: Context) -> std::io::Result<Self> {
+        let (requests, input) = mpsc::channel();
+        let (output, replies) = mpsc::channel();
+        thread::Builder::new()
+            .name("spotibee-catalog".into())
+            .spawn(move || {
+                let send = |reply| {
+                    let _ = output.send(reply);
+                    ctx.request_repaint();
+                };
+                let library = match LibraryService::open(&config) {
+                    Ok(library) => library,
+                    Err(err) => return send(Reply::Unavailable(err.to_string())),
+                };
+                for request in input {
+                    match request {
+                        Request::Page {
+                            query,
+                            offset,
+                            count,
+                        } => {
+                            let result = Page::read(&library, &query, offset, count);
+                            let prepare = offset == 0
+                                && !query.trim().is_empty()
+                                && result.as_ref().is_ok_and(|page| page.count > PAGE);
+                            send(Reply::Page(result));
+                            if prepare && let Err(err) = library.prepare_search(&query) {
+                                send(Reply::Warning(err.to_string()));
+                            }
+                        }
+                        Request::Detail { id, played } => {
+                            if played && let Err(err) = library.record_track_played(id) {
+                                send(Reply::Warning(err.to_string()));
+                            }
+                            send(Reply::Detail(
+                                id,
+                                library.get_track_detail(id).map(|d| d.map(Box::new)),
+                            ));
+                        }
+                    }
+                }
+            })?;
+        Ok(Self::connect(requests, replies))
+    }
+
+    fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
+        Self {
+            requests,
+            replies,
+            page: Page::default(),
+            first: None,
+            revision: 0,
+            pending: None,
+            refresh_at: Some(Instant::now()),
+            query: String::new(),
+            reset_scroll: true,
+            detail: None,
+            detail_id: None,
+            error: None,
+            warning: None,
+        }
+    }
+
+    pub fn first(&self) -> Option<&spotibee_core::TrackSummary> {
+        self.first.as_ref()
+    }
+
+    pub fn count(&self) -> usize {
+        self.page.count
+    }
+
+    pub fn loading(&self) -> bool {
+        self.refresh_at.is_some() || self.pending.is_some()
+    }
+
+    pub fn row(&self, index: usize) -> Option<&LibraryTrack> {
+        self.page.rows.get(index.checked_sub(self.page.offset)?)
+    }
+
+    pub fn refresh(&mut self, delay: Duration) {
+        self.revision += 1;
+        self.refresh_at = Some(Instant::now() + delay);
+        self.reset_scroll = true;
+        self.page = Page::default();
+        self.first = None;
+        self.error = None;
+    }
+
+    pub fn show_detail(&mut self, id: i64, played: bool) {
+        self.warning = None;
+        self.detail_id = Some(id);
+        self.detail = None;
+        self.send(Request::Detail { id, played });
+    }
+
+    fn send(&mut self, request: Request) {
+        if self.requests.send(request).is_err() {
+            self.error = Some("Conexão com a biblioteca encerrada.".into());
+            self.pending = None;
+        }
+    }
+
+    // Uma consulta por vez. Rolagem e digitação rápidas não acumulam páginas.
+    pub fn visible(&mut self, range: Range<usize>) {
+        if !self.loading()
+            && self.error.is_none()
+            && let Some(offset) = self.page.needs_page(range)
+        {
+            self.pending = Some(self.revision);
+            self.send(Request::Page {
+                query: self.query.clone(),
+                offset,
+                count: Some(self.count()),
+            });
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &Context) {
+        while let Ok(reply) = self.replies.try_recv() {
+            match reply {
+                Reply::Page(page) => {
+                    if self.pending.take() == Some(self.revision) {
+                        match page {
+                            Ok(page) => {
+                                if page.offset == 0 {
+                                    self.first = page.rows.first().map(|row| row.track.clone());
+                                }
+                                self.page = page;
+                            }
+                            Err(err) => self.error = Some(err.to_string()),
+                        }
+                    }
+                }
+                Reply::Detail(id, detail) => {
+                    if Some(id) == self.detail_id {
+                        match detail {
+                            Ok(detail) => self.detail = detail,
+                            Err(err) => self.warning = Some(err.to_string()),
+                        }
+                    }
+                }
+                Reply::Warning(message) => self.warning = Some(message),
+                Reply::Unavailable(message) => {
+                    self.refresh_at = None;
+                    self.error = Some(message);
+                    self.pending = None;
+                }
+            }
+        }
+        if let Some(deadline) = self.refresh_at
+            && self.pending.is_none()
+        {
+            if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(delay);
+            } else {
+                self.refresh_at = None;
+                self.pending = Some(self.revision);
+                self.send(Request::Page {
+                    query: self.query.clone(),
+                    offset: 0,
+                    count: None,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descarta_busca_obsoleta_e_consulta_apenas_o_ultimo_texto() {
+        let ctx = Context::default();
+        let (tx, input) = mpsc::channel();
+        let (output, rx) = mpsc::channel();
+        let mut catalog = Catalog::connect(tx, rx);
+        catalog.poll(&ctx);
+        assert!(matches!(input.try_recv(), Ok(Request::Page { .. })));
+        for query in ["a", "ab", "abc"] {
+            catalog.query = query.into();
+            catalog.refresh(Duration::ZERO);
+            catalog.poll(&ctx);
+        }
+        assert!(input.try_recv().is_err());
+        output
+            .send(Reply::Page(Ok(Page {
+                count: 100_000,
+                ..Page::default()
+            })))
+            .unwrap();
+        catalog.poll(&ctx);
+        assert_eq!(catalog.count(), 0);
+        assert!(
+            matches!(input.try_recv(), Ok(Request::Page { query, offset: 0, count: None }) if query == "abc")
+        );
+        output.send(Reply::Page(Ok(Page::default()))).unwrap();
+        catalog.poll(&ctx);
+        assert!(!catalog.loading());
+    }
+
+    #[test]
+    fn play_mantem_primeiro_resultado_fora_da_pagina_e_limpa_ao_buscar() {
+        let ctx = Context::default();
+        let (tx, _input) = mpsc::channel();
+        let (output, rx) = mpsc::channel();
+        let mut catalog = Catalog::connect(tx, rx);
+        catalog.poll(&ctx);
+        let row = LibraryTrack {
+            artwork_cache_path: None,
+            track: spotibee_core::TrackSummary {
+                id: 77,
+                path: "A.wav".into(),
+                title: "A".into(),
+                artist: None,
+                album: None,
+                track_number: None,
+                disc_number: 1,
+                year: None,
+                duration_ms: 5000,
+                codec: "wav".into(),
+                is_missing: false,
+            },
+        };
+        output
+            .send(Reply::Page(Ok(Page {
+                rows: vec![row],
+                offset: 0,
+                count: 100_000,
+            })))
+            .unwrap();
+        catalog.poll(&ctx);
+        catalog.visible(95000..95011);
+        output
+            .send(Reply::Page(Ok(Page {
+                offset: 94900,
+                count: 100_000,
+                rows: vec![],
+            })))
+            .unwrap();
+        catalog.poll(&ctx);
+        assert!(catalog.row(0).is_none());
+        assert_eq!(catalog.first().unwrap().id, 77);
+        catalog.refresh(Duration::ZERO);
+        assert!(catalog.first().is_none());
+    }
+
+    #[test]
+    fn salto_de_rolagem_solicita_uma_janela_limitada() {
+        let page = Page {
+            count: 100_000,
+            offset: 8_000,
+            ..Page::default()
+        };
+        assert_eq!(page.needs_page(0..11), Some(0));
+        assert_eq!(page.needs_page(99_989..100_000), Some(100_000 - PAGE));
+        assert_eq!(page.needs_page(50_000..50_011), Some(50_000 - PAGE / 2));
+    }
+}

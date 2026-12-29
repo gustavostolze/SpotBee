@@ -1,0 +1,236 @@
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::Context;
+use spotibee_core::{AppConfig, LibraryService, Result, ScanOptions, ScanProgress, ScanReport};
+
+enum Event {
+    Progress(ScanProgress),
+    Finished(Result<ScanReport>),
+    Selected(Option<std::path::PathBuf>, AppConfig, Context),
+}
+
+#[derive(Default)]
+pub struct Import {
+    events: Option<Receiver<Event>>,
+    scanner: Option<thread::JoinHandle<()>>,
+    closing: bool,
+    pub status: String,
+    pub warning: bool,
+}
+
+impl Import {
+    #[cfg(test)]
+    fn with_events(events: Receiver<Event>) -> Self {
+        let mut state = Self::default();
+        state.events = Some(events);
+        state
+    }
+
+    pub fn busy(&self) -> bool {
+        self.events.is_some()
+    }
+
+    pub fn start(&mut self, config: AppConfig, ctx: Context) {
+        if self.busy() {
+            return;
+        }
+        let (tx, events) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("spotibee-import".into())
+            .spawn(move || {
+                let folder = rfd::FileDialog::new()
+                    .set_title("Importar pasta de músicas")
+                    .pick_folder();
+                let _ = tx.send(Event::Selected(folder, config, ctx.clone()));
+                ctx.request_repaint();
+            });
+        self.warning = worker.is_err();
+        match worker {
+            Ok(_) => {
+                self.events = Some(events);
+                self.status = "Selecione uma pasta…".into();
+            }
+            Err(err) => self.status = err.to_string(),
+        }
+    }
+
+    fn scan(&mut self, folder: std::path::PathBuf, config: AppConfig, ctx: Context) {
+        let (tx, events) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("spotibee-scan".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let result = LibraryService::open(&config).and_then(|mut library| {
+                    library.scan_directory(&folder, ScanOptions::default(), |progress| {
+                        if progress.scanned_files == 1
+                            || last.elapsed() >= Duration::from_millis(100)
+                        {
+                            let _ = tx.send(Event::Progress(progress));
+                            ctx.request_repaint();
+                            last = Instant::now();
+                        }
+                    })
+                });
+                let _ = tx.send(Event::Finished(result));
+                ctx.request_repaint();
+            });
+        match worker {
+            Ok(handle) => {
+                self.events = Some(events);
+                self.scanner = Some(handle);
+                self.status = "Iniciando importação…".into();
+            }
+            Err(err) => {
+                self.warning = true;
+                self.status = err.to_string();
+            }
+        }
+    }
+
+    pub fn handle_close(&mut self, ctx: &Context) {
+        if self.scanner.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::CancelClose);
+            self.closing = true;
+        }
+        if self.closing {
+            if self.scanner.is_some() {
+                self.status = "A janela fechará ao terminar a importação.".into();
+            } else {
+                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn join_scanner(&mut self) {
+        if let Some(handle) = self.scanner.take()
+            && handle.join().is_err()
+        {
+            self.warning = true;
+            self.status = "Importação interrompida.".into();
+        }
+    }
+
+    /// Indica se o catálogo precisa ser relido, inclusive após commits parciais.
+    pub fn poll(&mut self) -> bool {
+        let Some(events) = &self.events else {
+            return false;
+        };
+        loop {
+            match events.try_recv() {
+                Ok(Event::Progress(progress)) => {
+                    self.status = format!(
+                        "Importando · {} arquivos\n{}",
+                        progress.scanned_files,
+                        progress
+                            .current_path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    );
+                }
+                Ok(Event::Selected(folder, config, ctx)) => {
+                    self.status.clear();
+                    self.events = None;
+                    if let Some(folder) = folder {
+                        self.scan(folder, config, ctx);
+                    }
+                    return false;
+                }
+                Ok(Event::Finished(result)) => {
+                    self.events = None;
+                    match result {
+                        Ok(r) => {
+                            self.warning = r.failed > 0;
+                            self.status = format!(
+                                "{} analisados\n{} novos · {} alterados\n{} inalterados",
+                                r.scanned_files,
+                                r.added,
+                                r.updated + r.moved,
+                                r.unchanged
+                            );
+                            if self.warning {
+                                self.status.push_str(&format!(
+                                    "\nFalhas de leitura: {}\nNenhuma faixa marcada como ausente.",
+                                    r.failed
+                                ));
+                                if let Some(error) = r.first_error {
+                                    self.status.push_str(&format!("\n{error}"));
+                                }
+                            } else if r.missing > 0 {
+                                self.status.push_str(&format!("\n{} ausentes", r.missing));
+                            }
+                        }
+                        Err(err) => {
+                            self.warning = true;
+                            self.status = err.to_string();
+                        }
+                    }
+                    self.join_scanner();
+                    return true;
+                }
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    self.events = None;
+                    self.warning = true;
+                    self.status = "Importação interrompida.".into();
+                    self.join_scanner();
+                    return true;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Import {
+    fn drop(&mut self) {
+        self.join_scanner();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encerramento_aguarda_o_trabalho_em_andamento() {
+        let (tx, rx) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let mut import = Import::with_events(rx);
+        import.scanner = Some(thread::spawn(move || {
+            tx.send(Event::Finished(Ok(ScanReport::default()))).unwrap();
+            done.send(()).unwrap();
+        }));
+        drop(import);
+        assert_eq!(finished.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn progresso_e_erro_parcial_atualizam_o_catalogo_so_ao_final() {
+        let (tx, rx) = mpsc::channel();
+        let mut import = Import::with_events(rx);
+        tx.send(Event::Progress(ScanProgress {
+            scanned_files: 37,
+            current_path: "pasta/a.wav".into(),
+        }))
+        .unwrap();
+        assert!(!import.poll());
+        assert!(import.busy());
+        assert!(import.status.contains("37") && import.status.contains("a.wav"));
+
+        tx.send(Event::Finished(Ok(ScanReport {
+            scanned_files: 37,
+            added: 36,
+            failed: 1,
+            first_error: Some("a.wav".into()),
+            ..ScanReport::default()
+        })))
+        .unwrap();
+        assert!(import.poll());
+        assert!(!import.busy());
+        assert!(import.warning && import.status.contains("a.wav"));
+        assert!(!import.poll());
+    }
+}

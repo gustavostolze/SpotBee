@@ -38,14 +38,14 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 | Tema | Decisão | Justificativa |
 | --- | --- | --- |
-| **Nome do projeto / binário** | `spotibee` (`spotibee-core`, `spotibee-cli`, futuros `spotibee-desktop` e `spotibee-android`) | Nome curto e consistente para workspace, pacotes e comando de terminal. |
+| **Nome do projeto / binário** | `spotibee` (`spotibee-core`, `spotibee-cli`, `spotibee-desktop` e futuro `spotibee-android`) | Nome curto e consistente para workspace, pacotes e comando de terminal. |
 | **Engine de áudio (Fase 1)** | `symphonia` + `rtrb` + `cpal` direto (sem `rodio`) | Pipeline PCM próprio em Rust; mais controle desde o início e base pronta para gapless, ReplayGain, EQ e Android sem reescrever a engine na Fase 3. |
 | **Formatos de áudio (Fase 1)** | Codecs **100% Rust**: `MP3`, `FLAC`, `OGG Vorbis`, `WAV`, `M4A/AAC` | Zero dependências C de codec; builds simples e portáteis entre Linux, Windows e Android. |
 | **Schema SQLite** | Relacional estilo MusicBee desde a Fase 1 (`rusqlite` com `bundled` + `FTS5`) | Evita migrações estruturais dolorosas depois; já suporta multi-artista, multi-gênero, `album_artist`, múltiplos discos, playlists, fila, estado persistente e colunas de ReplayGain. |
 | **Cache de capas** | Em disco, deduplicado por hash `blake3` (nunca `BLOB` no SQLite) | Mantém o banco leve na RAM e evita armazenar a mesma capa várias vezes por álbum. |
 | **Scanner incremental** | `walkdir` + fast-path `(file_size, mtime_ns)` + `content_hash` (BLAKE3 parcial: 64 KB início + 64 KB fim + tamanho) + `scan_generation` | Re-scans quase instantâneos, baixo uso de memória, commits em lote e preservação de histórico/playlists ao mover ou renomear arquivos. |
 | **CLI da Fase 1** | Subcomandos diretos (`scan`, `list`, `search`, `info`, `play`) + controles de teclado leves via `crossterm` | Validação rápida fim a fim sem o peso de uma TUI completa (`ratatui`) nem complexidade de daemon. |
-| **UI Desktop (Fase 2)** | Nativa **100% em Rust** com `egui` e `eframe` | Menor uso de CPU na rolagem e de memória residente no teste Linux frente ao Slint. o core permanece 100% agnóstico por trás de `LibraryService` e `PlayerController`. |
+| **UI Desktop (Fase 2)** | Nativa **100% em Rust** com `egui` e `eframe` | Menor uso de CPU na rolagem e de memória residente no teste Linux frente ao Slint. O core permanece 100% agnóstico por trás de `LibraryService` e `PlayerController`. |
 | **Runtime / Concorrência** | `std::thread` + canais padrão + ring buffer lock-free `rtrb` (**sem `tokio` no core**) | Binário menor, menor consumo de RAM e arquitetura direta para I/O local + áudio real-time. |
 | **Padrões de engenharia** | Clean Architecture, Clean Code e regras do `AGENTS.md` | Isolamento estrito core/UI, zero alocação/lock/I/O no callback do `cpal`, zero `unwrap`/`expect` em produção, `thiserror` no core, `anyhow` nos binários, `tracing`, Conventional Commits em PT-BR. |
 
@@ -56,19 +56,19 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — Fase 1 estabilizada em Linux. A implementação original de `cb796dc` tinha 15 testes. Após a revisão, 26 testes passaram com Rust 1.89.0 e 1.101.0. As PoCs foram encerradas com a escolha de egui. A Fase 2.1 é a próxima entrega.
+**Marco atual** — Fase 2.1 estabilizada na árvore local após `d0adb74`. A janela foi exercitada no Linux e o binário Windows x64 foi compilado no Linux. A execução no Windows e a avaliação auditiva continuam pendentes. As etapas 2.2 a 2.5 permanecem em aberto.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
 - `SPEC.md`, `AGENTS.md`, `ROADMAP.md`, `Cargo.toml`, `.gitignore`.
-- `crates/spotibee-core/` — fachada `LibraryService` e `PlayerController`, erros tipados (`thiserror`), `config`, `model`, `db` (SQLite `bundled` + `FTS5` + migrações `0001_initial.sql` e `0002_artwork_source.sql`), `metadata` (`lofty` + cache de capas deduplicado por `blake3`), `scanner` (incremental `walkdir` + `mtime`/`size`/hash parcial + detecção de movimentação), `queue` e `audio` (`symphonia` + `PcmConverter` + `rtrb` + `cpal`).
+- `crates/spotibee-core/` — fachada `LibraryService` e `PlayerController`, erros tipados (`thiserror`), `config`, `model`, `db` (SQLite `bundled` + `FTS5` + migrações `0001_initial.sql`, `0002_artwork_source.sql` e `0003_library_title.sql`), `metadata` (`lofty` + cache de capas deduplicado por `blake3`), `scanner` (incremental `walkdir` + `mtime`/`size`/hash parcial + detecção de movimentação), `queue` e `audio` (`symphonia` + `PcmConverter` + `rtrb` + `cpal`).
 - `crates/spotibee-cli/` — binário `spotibee` (`scan`, `list`, `search`, `info`, `play`, `playlist`) + player leve no terminal (`crossterm`).
-
-- Repositório Git inicializado com o commit de fechamento da Fase 1.
+- `crates/spotibee-desktop/` — binário `spotibee-desktop` com eframe, egui, glow, seletor de pastas, tabela virtualizada e reprodução local.
 
 ### Ambiente validado na máquina (Linux — Ubuntu 26.04.1 LTS)
 
-- Versão mínima do workspace elevada para Rust 1.89.0, exigida por `ogg_pager 0.7.2` no lockfile e compatível com o bloqueio por arquivo usado no scanner.
+- O core e a CLI continuam com Rust 1.89.0. O desktop declara Rust 1.95.0, mínimo de `eframe` e `egui` 0.38.1. Usar 1.95 ou superior para o workspace completo.
+- O desktop usa OpenGL com X11 ou Wayland. Para o seletor do `rfd`, usar XDG Desktop Portal com suporte a FileChooser. O `rfd` também oferece fallback via Zenity.
 - `rustc 1.101.0` (instalado via `rustup` em `~/.cargo/bin`)
 - `cargo 1.101.0`
 - `rustfmt 1.12.0-stable`
@@ -137,15 +137,61 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 ### Fase 2 — UI Desktop Mínima (Linux e Windows)
 
-**PoCs encerradas.** Usar egui com eframe no Linux e no Windows. As [provas de conceito](pocs/desktop/README.md) ficaram visualmente próximas. No Linux, egui consumiu menos CPU na rolagem e menos memória residente. Falta validar o Windows. A versão da PoC exige Rust 1.95, enquanto o workspace principal declara 1.89. Resolver a compatibilidade ao criar o desktop.
+**PoCs encerradas.** Usar egui com eframe no Linux e no Windows. As [provas de conceito](pocs/desktop/README.md) ficaram visualmente próximas. No Linux, egui consumiu menos CPU na rolagem e menos memória residente. Falta validar o Windows. A versão mínima de Rust foi definida por crate.
 
 #### 2.1 — Desktop, biblioteca real e reprodução
 
-- [ ] Criar `crates/spotibee-desktop` com egui e eframe. Usar a [tela da PoC](pocs/desktop/preview/egui.png) como referência. Não depender do catálogo sintético nem do áudio silencioso.
-- [ ] Acessar o core apenas por `LibraryService`, `PlayerController`, modelos e eventos. Avaliar snapshots de posição e documentar necessidades de consultas de álbum e artista.
-- [ ] Importar uma pasta pelo seletor do sistema. Mostrar progresso e erros sem bloquear a janela. Reimportar sem duplicar faixas e recuperar a biblioteca ao reabrir o app.
-- [ ] Exibir tabela virtualizada com paginação, busca FTS5 e capas sob demanda pelo cache. Evitar carregar a biblioteca inteira na memória.
-- [ ] Tocar uma faixa real selecionada. Mostrar posição e duração, permitir pausar, retomar, ajustar volume, buscar na faixa e avançar ou voltar. Delegar **Anterior** a `PlayerController::previous`. Depois de 3 segundos reinicia a faixa e até 3 segundos volta à anterior quando disponível.
+- [x] Criar `crates/spotibee-desktop` com egui e eframe. Usar a [tela da PoC](pocs/desktop/preview/egui.png) como referência. Não depender do catálogo sintético nem do áudio silencioso.
+- [x] Acessar o core apenas por `LibraryService`, `PlayerController`, modelos e eventos. Avaliar snapshots de posição e documentar necessidades de consultas de álbum e artista.
+- [x] Importar uma pasta pelo seletor do sistema. Mostrar progresso e erros sem bloquear a janela. Reimportar sem duplicar faixas e recuperar a biblioteca ao reabrir o app.
+- [x] Exibir tabela virtualizada com paginação, busca FTS5 e capas sob demanda pelo cache. Evitar carregar a biblioteca inteira na memória.
+- [x] Tocar uma faixa real selecionada. Mostrar posição e duração, permitir pausar, retomar, ajustar volume, buscar na faixa e avançar ou voltar. Delegar **Anterior** a `PlayerController::previous`. Depois de 3 segundos reinicia a faixa e até 3 segundos volta à anterior quando disponível.
+
+**Decisões da 2.1**
+
+- A janela usa a mesma `AppConfig` da CLI. A abertura lê o catálogo existente. O seletor e o scanner rodam fora da interface, com progresso limitado a uma atualização a cada 100 ms após o primeiro arquivo. Uma varredura incompleta informa o total de falhas e o primeiro erro. O desktop não usa `prune`.
+- `LibraryService::track_page` e `count_tracks` consultam faixas disponíveis. A migração 0003 indexa títulos com desempate por ID. A busca usa a ordem de relevância FTS5. A interface aguarda 100 ms após a digitação, descarta respostas obsoletas e mantém uma página de 256 linhas. `ScrollArea::show_rows` desenha apenas o trecho visível.
+- A página inclui caminhos do cache de capas. Uma thread decodifica imagens sob demanda. O desktop retém até 96 miniaturas de 72 px e duas capas de 512 px. Arquivos ausentes ou inválidos recebem um ícone.
+- `PlayerController::load_paged_queue` recebe a seleção e solicita até 128 resumos por vez nas transições. A posição vem de `snapshot()`, com atualização periódica a cada 200 ms durante a reprodução. Ao pausar, o processamento de comandos acorda a janela, inclusive após o seek. O callback CPAL permanece inalterado. O desktop registra reproduções e preserva a sessão salva pela CLI.
+- O painel mostra os metadados de `get_track_detail`. O nome do artista e o álbum já vêm na linha. Para telas dedicadas serão necessárias consultas por ID de artista e álbum, contagens e páginas de faixas com ordenação por disco e número. Não há navegação por entidade nesta etapa.
+
+**Como testar**
+
+Na raiz do projeto, com saída de áudio e sessão gráfica disponíveis, execute o comando abaixo. Use o mesmo diretório na segunda execução. Sem `--data-dir`, a biblioteca é compartilhada com a CLI nos diretórios padrão do sistema.
+
+```sh
+cargo run --release --locked -p spotibee-desktop -- --data-dir /caminho/para/dados-de-teste
+```
+
+1. Clique em **Importar pasta** e selecione a pasta de músicas. Confira o progresso, o resumo e a contagem ao repetir a importação.
+2. Role a tabela e busque parte do título ou nome de artista. Clique em uma faixa para tocar. **Músicas** limpa a busca.
+3. Confira a capa, a duração, o volume e a pausa. Arraste a barra de tempo e retome. Teste **Anterior** antes e depois dos três segundos e **Próxima**.
+4. Feche e abra novamente. A biblioteca deve estar disponível sem nova varredura.
+
+**Verificação inicial de 29/12/2026** — Formatação, Clippy com `-D warnings`, 35 testes do workspace e build release passaram no Linux com Rust 1.101.0. Com o lockfile, 35 testes passaram em 1.95.0 e os 31 do core e da CLI em 1.89.0. Compilação cruzada do desktop para `x86_64-pc-windows-gnu` em 1.95.0 aprovada.
+
+Em sessão X11 isolada com Xvfb e seletor GTK via portal, a primeira importação adicionou 507 arquivos temporários em WAV, MP3 e FLAC. A segunda encontrou 507 inalterados. Verificados reabertura, capa externa, busca sem acento, rolagem em 505 resultados, erro de WAV inválido, controles e transição automática de MP3 para WAV. As amostras testam a cadeia de reprodução, sem avaliação auditiva. Não há medição representativa de RAM e CPU do desktop definitivo.
+
+**Estabilização de 29/12/2026**
+
+- A fila paginada antecipa a página e revalida o caminho por ID em uma thread própria. Parar descarta leituras pendentes e preserva a fila. A saída CPAL é liberada ao parar ou terminar. No Xvfb, durante a reprodução de B, renomear C para D e repetir o scan pela CLI resultou na sequência A → B → D.
+- O botão de reprodução mantém o primeiro resultado mesmo após rolar. Fechar durante a varredura aguarda o scanner concluir. Capas com falha voltam a ser tentadas após 30 s ou nova importação. O decoder reduz JPEG antes do recorte e limita dimensões e memória. Imagens fora dos limites ou com formato de cor incompatível usam o ícone.
+- A CLI consulta resumos diretamente. Na busca alternativa, `%` e `_` são literais. Após enviar a primeira página de buscas amplas, o desktop prepara os IDs em ordem de relevância numa tabela SQLite temporária por conexão. A classificação é refeita ao mudar a consulta, após scan local ou mudança externa do banco.
+
+Comparação em release no Linux com a versão local anterior à estabilização. A base sintética tinha 100 mil títulos correspondentes a `pista`. Os tempos de página medem `track_page` com 256 linhas, sem contagem nem desenho.
+
+| Cenário | Antes | Depois |
+| --- | ---: | ---: |
+| FTS5, primeira página | 72,7 ms | 69,6 ms |
+| FTS5, primeiro acesso ao deslocamento 99.000, incluindo preparação | 179,1 ms | 126,7 ms |
+| FTS5, cinco leituras seguintes entre 98.000 e 99.000 | 171,9–177,8 ms | 0,29–0,61 ms |
+| CLI `search pista --limit 100000`, mediana de 5 execuções com saída descartada | 0,58 s | 0,42 s |
+| CLI, mediana do pico de RSS | 55.016 KiB | 51.908 KiB |
+| Desktop, pico de RSS com JPEG de 4400 × 4300 em Xvfb | 235 MiB | 131 MiB |
+
+O RSS após carregar a capa ficou próximo de 130 MiB nos dois casos. Após avançar além da última faixa, a thread de saída ALSA desapareceu. Em 10 s de repouso, o processo passou de dois ticks de CPU para zero (100 ticks/s). É uma amostra isolada, sem extrapolação para outras bibliotecas ou hardware.
+
+Passaram formatação, Clippy, build release e 43 testes no Linux. Os 43 passaram também no Rust 1.95.0 e os 35 do core e da CLI no 1.89.0. O desktop foi recompilado para Windows x64 GNU com 1.95.0. Faltam execução nativa no Windows, escuta e medições em uso representativo.
 
 #### 2.2 — Controles completos, fila dinâmica e menu de contexto
 
@@ -196,6 +242,4 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo marco — Fase 2.1.** As PoCs estão encerradas. O desktop definitivo ainda não foi iniciado.
-
-> Leia AGENTS.md, ROADMAP.md e SPEC.md. Implemente somente a Fase 2.1 com egui e eframe. Confira a compatibilidade do Rust e use a PoC como referência visual. Valide o fluxo de importar, buscar, reproduzir e reabrir uma biblioteca de teste isolada. Registre as verificações realizadas e as pendências por plataforma.
+**Ponto de retomada — Fase 2.1 estabilizada localmente.** Conferir a árvore local e os commits a partir de `d0adb74`. Ler AGENTS.md, ROADMAP.md e SPEC.md. A próxima etapa prevista é a 2.2, ainda não iniciada. Manter a paginação e a separação das fachadas ao evoluir a fila.

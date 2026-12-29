@@ -1,4 +1,5 @@
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::cell::OnceCell;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -10,18 +11,20 @@ use crate::audio::output::{AudioOutput, SharedAudioAtomics};
 use crate::audio::resampler::PcmConverter;
 use crate::error::{Result, SpotibeeError};
 use crate::model::{PlaybackSnapshot, PlaybackStatus, PlayerEvent, RepeatMode, TrackSummary};
-use crate::queue::QueueManager;
+use crate::queue::PlaybackQueue;
 
-const IDLE_POLL_MS: u64 = 25;
 const RING_WAIT_MS: u64 = 5;
 
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
-#[derive(Debug)]
 enum PlayerCommand {
     LoadQueue {
-        tracks: Vec<TrackSummary>,
-        start_index: usize,
+        queue: PlaybackQueue,
+        navigation: Option<Navigation>,
         initial_seek_ms: u64,
+    },
+    Resolved {
+        session: Arc<()>,
+        result: Result<Option<PlaybackQueue>>,
     },
     Pause,
     Resume,
@@ -34,6 +37,47 @@ enum PlayerCommand {
     Previous,
     SetRepeatMode(RepeatMode),
     Shutdown,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Current,
+    Next(bool),
+    Previous,
+}
+
+type ReaderJob = Box<dyn FnOnce() + Send>;
+
+enum QueueRequest {
+    Resolve(Step, RepeatMode, Arc<()>),
+    Restore(usize, TrackSummary),
+}
+
+struct Navigation {
+    session: Arc<()>,
+    requests: Sender<QueueRequest>,
+    pending: usize,
+}
+
+fn resolve_step(
+    queue: &mut PlaybackQueue,
+    step: Step,
+    refresh: &mut impl FnMut(i64) -> Result<TrackSummary>,
+) -> Result<Option<PlaybackQueue>> {
+    let found = match step {
+        Step::Current => true,
+        Step::Next(manual) => queue.advance_next(manual)?,
+        Step::Previous => queue.advance_previous()?,
+    };
+    if !found {
+        return Ok(None);
+    }
+    // A página determina a sequência, mas o caminho pode mudar após um scan.
+    let current = queue
+        .current()
+        .ok_or_else(|| SpotibeeError::Queue("fila vazia".into()))?;
+    let track = refresh(current.id)?;
+    Ok(Some(queue.current_only(track)))
 }
 
 /// Metadados de snapshot compartilhados apenas entre a thread decodificadora e a UI/CLI (NUNCA o callback `cpal`).
@@ -69,12 +113,22 @@ pub struct PlayerController {
     atomics: Arc<SharedAudioAtomics>,
     ui_state: Arc<Mutex<SharedUiState>>,
     worker: Option<JoinHandle<()>>,
+    reader: OnceCell<Sender<ReaderJob>>,
 }
 
 impl PlayerController {
     /// Inicializa o controlador e sua thread dedicada de decodificação/coordenação.
     /// O dispositivo de saída `cpal` só é aberto quando a reprodução efetivamente começa.
     pub fn new(initial_volume: f32) -> Result<Self> {
+        Self::with_command_listener(initial_volume, || {})
+    }
+
+    /// Sinaliza o processamento dos comandos na thread decodificadora. Permite
+    /// acordar consumidores em repouso, inclusive após um seek durante a pausa.
+    pub fn with_command_listener(
+        initial_volume: f32,
+        on_processed: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let atomics = Arc::new(SharedAudioAtomics::new(initial_volume));
@@ -87,7 +141,7 @@ impl PlayerController {
             .name("spotibee-audio".to_string())
             .spawn(move || {
                 let mut engine = AudioWorker::new(cmd_rx, event_tx, worker_atomics, worker_state);
-                engine.run();
+                engine.run(on_processed);
             })
             .map_err(|err| {
                 SpotibeeError::Audio(format!("falha ao iniciar thread de áudio: {err}"))
@@ -99,6 +153,7 @@ impl PlayerController {
             atomics,
             ui_state,
             worker: Some(worker),
+            reader: OnceCell::new(),
         })
     }
 
@@ -113,9 +168,79 @@ impl PlayerController {
         initial_seek_ms: u64,
     ) -> Result<()> {
         self.send(PlayerCommand::LoadQueue {
-            tracks,
-            start_index,
+            queue: PlaybackQueue::new(tracks, start_index),
+            navigation: None,
             initial_seek_ms,
+        })
+    }
+
+    // Uma única thread por controlador, mesmo ao trocar de seleção repetidamente.
+    // A CLI não precisa criá-la. A troca de fila fecha o canal da sessão anterior.
+    fn read_queue(&self, job: ReaderJob) -> Result<()> {
+        if self.reader.get().is_none() {
+            let (tx, rx) = mpsc::channel::<ReaderJob>();
+            thread::Builder::new()
+                .name("spotibee-queue".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })?;
+            let _ = self.reader.set(tx);
+        }
+        self.reader
+            .get()
+            .ok_or_else(|| SpotibeeError::Queue("leitor indisponível".into()))?
+            .send(job)
+            .map_err(|_| SpotibeeError::Queue("leitor encerrado".into()))
+    }
+
+    /// O leitor da fila antecipa uma página e revalida cada ID fora da engine.
+    pub fn load_paged_queue(
+        &self,
+        track: TrackSummary,
+        index: usize,
+        total: usize,
+        fetch: impl FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send + 'static,
+        mut refresh: impl FnMut(i64) -> Result<TrackSummary> + Send + 'static,
+    ) -> Result<()> {
+        let mut queue = PlaybackQueue::paged(track.clone(), index, total, Box::new(fetch))?;
+        let initial = queue.current_only(track);
+        let (requests, input) = mpsc::channel();
+        let session = Arc::new(());
+        let output = self.cmd_tx.clone();
+        self.read_queue(Box::new(move || {
+            let mut first = true;
+            for request in input {
+                let (step, mode, session) = match request {
+                    QueueRequest::Restore(index, track) => {
+                        queue.restore(index, track);
+                        first = true;
+                        continue;
+                    }
+                    QueueRequest::Resolve(step, mode, session) => (step, mode, session),
+                };
+                queue.set_repeat_mode(mode);
+                let result = resolve_step(&mut queue, step, &mut refresh);
+                let prepare = first && result.is_ok() && Arc::strong_count(&session) > 1;
+                first = false;
+                let reply = PlayerCommand::Resolved { session, result };
+                if output.send(reply).is_err() {
+                    break;
+                }
+                if prepare && let Err(err) = queue.prefetch() {
+                    debug!(error = %err, "pré-carga indisponível, tentando novamente na transição");
+                }
+            }
+        }))?;
+        self.send(PlayerCommand::LoadQueue {
+            queue: initial,
+            navigation: Some(Navigation {
+                session,
+                requests,
+                pending: 0,
+            }),
+            initial_seek_ms: 0,
         })
     }
 
@@ -123,6 +248,7 @@ impl PlayerController {
         self.send(PlayerCommand::Pause)
     }
 
+    /// Retoma a pausa ou reabre a faixa atual se a reprodução já terminou.
     pub fn resume(&self) -> Result<()> {
         self.send(PlayerCommand::Resume)
     }
@@ -224,7 +350,8 @@ struct AudioWorker {
     atomics: Arc<SharedAudioAtomics>,
     ui_state: Arc<Mutex<SharedUiState>>,
 
-    queue: QueueManager,
+    queue: PlaybackQueue,
+    navigation: Option<Navigation>,
     output: Option<AudioOutput>,
     decoder: Option<AudioDecoder>,
     converter: Option<PcmConverter>,
@@ -250,7 +377,8 @@ impl AudioWorker {
             event_tx,
             atomics,
             ui_state,
-            queue: QueueManager::new(),
+            queue: PlaybackQueue::default(),
+            navigation: None,
             output: None,
             decoder: None,
             converter: None,
@@ -263,27 +391,25 @@ impl AudioWorker {
         }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, on_processed: impl Fn()) {
         while self.running {
             // Processa todos os comandos enfileirados sem bloquear quando estiver tocando.
             if self.status == PlaybackStatus::Playing && self.decoder.is_some() {
                 while let Ok(cmd) = self.cmd_rx.try_recv() {
                     self.handle_command(cmd);
+                    on_processed();
                     if !self.running {
                         return;
                     }
                 }
                 self.pump_audio();
             } else {
-                match self
-                    .cmd_rx
-                    .recv_timeout(Duration::from_millis(IDLE_POLL_MS))
-                {
-                    Ok(cmd) => self.handle_command(cmd),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
-                        self.running = false;
+                match self.cmd_rx.recv() {
+                    Ok(cmd) => {
+                        self.handle_command(cmd);
+                        on_processed();
                     }
+                    Err(_) => return,
                 }
             }
         }
@@ -292,12 +418,40 @@ impl AudioWorker {
     fn handle_command(&mut self, cmd: PlayerCommand) {
         match cmd {
             PlayerCommand::LoadQueue {
-                tracks,
-                start_index,
+                mut queue,
+                navigation,
                 initial_seek_ms,
             } => {
-                self.queue.load(tracks, start_index);
-                self.open_current_track(initial_seek_ms);
+                queue.set_repeat_mode(self.queue.repeat_mode());
+                self.navigation = navigation;
+                self.queue = queue;
+                if self.navigation.is_some() {
+                    self.stop_playback(false);
+                    self.navigate(Step::Current);
+                } else {
+                    self.open_current_track(initial_seek_ms);
+                }
+            }
+            PlayerCommand::Resolved { session, result } => {
+                let Some(nav) = &mut self.navigation else {
+                    return;
+                };
+                if !Arc::ptr_eq(&session, &nav.session) {
+                    return;
+                }
+                nav.pending -= 1;
+                if nav.pending > 0 {
+                    return;
+                }
+                match result {
+                    Ok(Some(mut queue)) => {
+                        queue.set_repeat_mode(self.queue.repeat_mode());
+                        self.queue = queue;
+                        self.open_current_track(0);
+                    }
+                    Ok(None) => self.stop_playback(true),
+                    Err(err) => self.change_track(Err(err)),
+                }
             }
             PlayerCommand::Pause => {
                 if self.status == PlaybackStatus::Playing {
@@ -306,7 +460,9 @@ impl AudioWorker {
                 }
             }
             PlayerCommand::Resume => {
-                if self.status == PlaybackStatus::Paused && self.decoder.is_some() {
+                if self.status == PlaybackStatus::Stopped && self.queue.current().is_some() {
+                    self.navigate(Step::Current);
+                } else if self.status == PlaybackStatus::Paused && self.decoder.is_some() {
                     self.atomics.set_paused(false);
                     self.set_status(PlaybackStatus::Playing);
                 }
@@ -323,6 +479,18 @@ impl AudioWorker {
                 _ => {}
             },
             PlayerCommand::Stop => {
+                // Descarte respostas em trânsito sem perder a fonte paginada ao retomar.
+                if let Some(nav) = &mut self.navigation
+                    && nav.pending > 0
+                    && let (Some(index), Some(track)) =
+                        (self.queue.current_index(), self.queue.current())
+                {
+                    nav.session = Arc::new(());
+                    nav.pending = 0;
+                    let _ = nav
+                        .requests
+                        .send(QueueRequest::Restore(index, track.clone()));
+                }
                 self.stop_playback(false);
             }
             PlayerCommand::SeekMs(target_ms) => {
@@ -341,17 +509,13 @@ impl AudioWorker {
                 self.atomics.set_volume(vol);
             }
             PlayerCommand::Next => {
-                if self.queue.advance_next(true).is_some() {
-                    self.open_current_track(0);
-                } else {
-                    self.stop_playback(true);
-                }
+                self.navigate(Step::Next(true));
             }
             PlayerCommand::Previous => {
-                if self.current_position_ms() > 3_000 {
+                if restart_on_previous(self.current_position_ms()) {
                     self.perform_seek(0);
-                } else if self.queue.advance_previous().is_some() {
-                    self.open_current_track(0);
+                } else {
+                    self.navigate(Step::Previous);
                 }
             }
             PlayerCommand::SetRepeatMode(mode) => {
@@ -360,8 +524,43 @@ impl AudioWorker {
             }
             PlayerCommand::Shutdown => {
                 self.stop_playback(false);
-                self.output = None;
                 self.running = false;
+            }
+        }
+    }
+
+    fn navigate(&mut self, step: Step) {
+        if let Some(nav) = &mut self.navigation {
+            if nav
+                .requests
+                .send(QueueRequest::Resolve(
+                    step,
+                    self.queue.repeat_mode(),
+                    nav.session.clone(),
+                ))
+                .is_ok()
+            {
+                nav.pending += 1;
+            } else {
+                self.change_track(Err(SpotibeeError::Queue("leitor encerrado".into())));
+            }
+            return;
+        }
+        let result = match step {
+            Step::Current => Ok(true),
+            Step::Next(manual) => self.queue.advance_next(manual),
+            Step::Previous => self.queue.advance_previous(),
+        };
+        self.change_track(result);
+    }
+
+    fn change_track(&mut self, result: Result<bool>) {
+        match result {
+            Ok(true) => self.open_current_track(0),
+            Ok(false) => self.stop_playback(true),
+            Err(err) => {
+                let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+                self.stop_playback(false);
             }
         }
     }
@@ -505,12 +704,8 @@ impl AudioWorker {
                 .map(|o| o.producer.slots() >= o.capacity.saturating_sub(64))
                 .unwrap_or(true);
 
-            if ring_empty {
-                if self.queue.advance_next(false).is_some() {
-                    self.open_current_track(0);
-                } else {
-                    self.stop_playback(true);
-                }
+            if ring_empty && self.navigation.as_ref().is_none_or(|nav| nav.pending == 0) {
+                self.navigate(Step::Next(false));
             } else {
                 thread::sleep(Duration::from_millis(RING_WAIT_MS));
             }
@@ -603,6 +798,7 @@ impl AudioWorker {
         self.flush_ring_buffer();
         self.atomics.set_paused(true);
         self.atomics.set_played_frames(0);
+        self.output = None;
         self.decoder = None;
         self.converter = None;
         self.raw_buf.clear();
@@ -659,10 +855,99 @@ impl AudioWorker {
     }
 }
 
+fn restart_on_previous(position_ms: u64) -> bool {
+    position_ms > 3_000
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn track(id: i64, title: &str) -> TrackSummary {
+        TrackSummary {
+            id,
+            title: title.into(),
+            path: format!("{title}.wav").into(),
+            artist: None,
+            album: None,
+            track_number: None,
+            disc_number: 1,
+            year: None,
+            duration_ms: 5000,
+            codec: "wav".into(),
+            is_missing: false,
+        }
+    }
+
+    #[test]
+    fn transicao_revalida_caminho_mesmo_com_pagina_antecipada() {
+        let mut queue = PlaybackQueue::paged(
+            track(1, "A"),
+            0,
+            3,
+            Box::new(|_, _| Ok(vec![track(1, "A"), track(2, "B"), track(3, "C")])),
+        )
+        .unwrap();
+        queue.prefetch().unwrap();
+        let mut refresh = |id| Ok(track(id, if id == 3 { "D" } else { "B" }));
+        resolve_step(&mut queue, Step::Next(true), &mut refresh).unwrap();
+        let selected = resolve_step(&mut queue, Step::Next(false), &mut refresh)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.current_index(), Some(2));
+        assert_eq!(
+            selected.current().unwrap().path,
+            std::path::Path::new("D.wav")
+        );
+    }
+
+    #[test]
+    fn leitura_bloqueada_nao_impede_comandos_e_resposta_antiga_e_descartada() {
+        let (ack, done) = mpsc::channel();
+        let player = PlayerController::with_command_listener(1.0, move || {
+            let _ = ack.send(());
+        })
+        .unwrap();
+        let (release, wait) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let mut calls = 0;
+        player
+            .load_paged_queue(
+                track(1, "A"),
+                0,
+                1,
+                |_, _| Ok(vec![]),
+                move |_| {
+                    calls += 1;
+                    entered.send(calls).unwrap();
+                    wait.recv_timeout(timeout).unwrap();
+                    Err(SpotibeeError::Queue("resultado antigo".into()))
+                },
+            )
+            .unwrap();
+        started.recv_timeout(timeout).unwrap();
+        done.recv_timeout(timeout).unwrap();
+        player.stop().unwrap();
+        done.recv_timeout(timeout).unwrap();
+        release.send(()).unwrap();
+        done.recv_timeout(timeout).unwrap();
+        while let Some(event) = player.try_recv_event().unwrap() {
+            assert!(!matches!(event, PlayerEvent::Error(_)));
+        }
+        assert_eq!(player.snapshot().status, PlaybackStatus::Stopped);
+        player.resume().unwrap();
+        assert_eq!(started.recv_timeout(timeout).unwrap(), 2);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn anterior_reinicia_somente_depois_de_tres_segundos() {
+        assert!(!restart_on_previous(0));
+        assert!(!restart_on_previous(3_000));
+        assert!(restart_on_previous(3_001));
+    }
 
     #[test]
     fn distingue_canal_vazio_de_thread_encerrada() {

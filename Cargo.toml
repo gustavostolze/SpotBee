@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/spotibee-core",
     "crates/spotibee-cli",
+    "crates/spotibee-desktop",
 ]
 
 [workspace.package]

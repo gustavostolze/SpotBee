@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::db::{normalize_key, unix_timestamp_secs};
 use crate::error::{Result, SpotibeeError};
 use crate::model::{
-    ArtistRole, AudioProperties, ExtraTag, LibraryRoot, ListTracksFilter, PlaylistSummary,
-    ReplayGain, TrackArtist, TrackDetail, TrackSummary,
+    ArtistRole, AudioProperties, ExtraTag, LibraryRoot, LibraryTrack, ListTracksFilter,
+    PlaylistSummary, ReplayGain, TrackArtist, TrackDetail, TrackSummary,
 };
 
 /// Metadados mínimos de um arquivo já indexado para fast-path do scanner incremental.
@@ -566,39 +566,145 @@ pub fn search_tracks(conn: &Connection, query: &str, limit: u32) -> Result<Vec<T
              LEFT JOIN artists ar ON ar.id = t.primary_artist_id
              LEFT JOIN albums al ON al.id = t.album_id
              WHERE tracks_fts MATCH ?1 AND t.is_missing = 0
-             ORDER BY bm25(tracks_fts) ASC, t.title COLLATE NOCASE ASC
+             ORDER BY bm25(tracks_fts) ASC, t.title COLLATE NOCASE ASC, t.id
              LIMIT ?2",
         )?;
 
-        let result = stmt.query_map(params![fts_query, limit], map_track_summary);
-        if let Ok(mapped) = result {
-            let items: Vec<TrackSummary> = mapped.collect::<std::result::Result<Vec<_>, _>>()?;
-            return Ok(items);
-        }
+        let rows = stmt.query_map(params![fts_query, limit], map_track_summary)?;
+        return Ok(rows.collect::<rusqlite::Result<_>>()?);
     }
 
-    // Fallback seguro com LIKE caso a consulta contenha apenas caracteres especiais.
-    let pattern = format!("%{}%", trimmed.to_lowercase());
-    let mut stmt = conn.prepare(
-        "SELECT
-            t.id, t.path, t.title, ar.name, al.title,
-            t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing
-         FROM tracks t
+    // Pontuação literal compartilha o predicado do catálogo.
+    Ok(track_page(conn, trimmed, limit as usize, 0)?
+        .into_iter()
+        .map(|item| item.track)
+        .collect())
+}
+
+// Os mesmos predicados determinam o tamanho da rolagem e as linhas de cada página.
+// Somente literais SQL são combinados, todos os valores vêm de parâmetros.
+macro_rules! catalog_query {
+    ($from:literal, $order:literal, $rank:literal, $value:expr) => {
+        (
+            concat!("SELECT COUNT(*) ", $from),
+            concat!(
+                "SELECT t.id, t.path, t.title, ar.name, al.title,
+                    t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
+                    aw.cache_path
+                 FROM (SELECT t.id, t.title, ",
+                $rank,
+                " AS rank ",
+                $from,
+                " ORDER BY ",
+                $order,
+                ", t.id LIMIT ?2 OFFSET ?3) page
+                 JOIN tracks t ON t.id = page.id
+                 LEFT JOIN artists ar ON ar.id = t.primary_artist_id
+                 LEFT JOIN albums al ON al.id = t.album_id
+                 LEFT JOIN artwork aw ON aw.id = COALESCE(t.artwork_id, al.artwork_id)
+                 ORDER BY page.rank, page.title COLLATE NOCASE, page.id"
+            ),
+            $value,
+        )
+    };
+}
+
+fn catalog_sql(query: &str) -> (&'static str, &'static str, String) {
+    let query = query.trim();
+    if query.is_empty() {
+        return catalog_query!(
+            "FROM tracks t WHERE t.is_missing = 0 AND ?1 = ''",
+            "t.title COLLATE NOCASE",
+            "0",
+            String::new()
+        );
+    }
+
+    let fts = build_fts_query(query);
+    if !fts.is_empty() {
+        return catalog_query!(
+            "FROM tracks_fts f JOIN tracks t ON t.id = f.rowid
+             WHERE tracks_fts MATCH ?1 AND t.is_missing = 0",
+            "rank, t.title COLLATE NOCASE",
+            "bm25(tracks_fts)",
+            fts
+        );
+    }
+
+    // Busca composta apenas por pontuação.
+    catalog_query!(
+        "FROM tracks t
          LEFT JOIN artists ar ON ar.id = t.primary_artist_id
          LEFT JOIN albums al ON al.id = t.album_id
-         WHERE t.is_missing = 0
-           AND (LOWER(t.title) LIKE ?1
-                OR LOWER(COALESCE(ar.name, '')) LIKE ?1
-                OR LOWER(COALESCE(al.title, '')) LIKE ?1
-                OR LOWER(t.path) LIKE ?1)
-         ORDER BY t.title COLLATE NOCASE ASC
-         LIMIT ?2",
-    )?;
+         WHERE t.is_missing = 0 AND (instr(t.title, ?1) > 0 OR instr(ar.name, ?1) > 0
+              OR instr(al.title, ?1) > 0 OR instr(t.path, ?1) > 0)",
+        "t.title COLLATE NOCASE",
+        "0",
+        query.to_owned()
+    )
+}
 
-    let items = stmt
-        .query_map(params![pattern, limit], map_track_summary)?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(items)
+pub fn count_tracks(conn: &Connection, query: &str) -> Result<usize> {
+    let (count, _, value) = catalog_sql(query);
+    Ok(conn.query_row(count, [value], |row| row.get(0))?)
+}
+
+pub fn track_page(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<LibraryTrack>> {
+    let (_, page, value) = catalog_sql(query);
+    let mut stmt = conn.prepare_cached(page)?;
+    let rows = stmt.query_map(params![value, limit, offset], map_library_track)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn map_library_track(row: &Row<'_>) -> rusqlite::Result<LibraryTrack> {
+    Ok(LibraryTrack {
+        track: map_track_summary(row)?,
+        artwork_cache_path: row.get::<_, Option<String>>(11)?.map(PathBuf::from),
+    })
+}
+
+/// Índice transitório de uma busca por conexão. Apenas IDs, em ordem de
+/// relevância. A tabela temporária pode transbordar para disco.
+pub(crate) fn rank_tracks(conn: &Connection, fts: &str) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA temp_store = FILE;
+         CREATE TEMP TABLE IF NOT EXISTS ranked_tracks(track_id INTEGER NOT NULL);",
+    )?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM temp.ranked_tracks", [])?;
+    tx.execute(
+        "INSERT INTO temp.ranked_tracks(track_id)
+         SELECT t.id FROM tracks_fts f JOIN tracks t ON t.id = f.rowid
+         WHERE tracks_fts MATCH ?1 AND t.is_missing = 0
+         ORDER BY bm25(tracks_fts), t.title COLLATE NOCASE, t.id",
+        [fts],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn ranked_page(
+    conn: &Connection,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<LibraryTrack>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.id, t.path, t.title, ar.name, al.title,
+                t.track_number, t.disc_number, t.year, t.duration_ms, t.codec, t.is_missing,
+                aw.cache_path
+         FROM temp.ranked_tracks r JOIN tracks t ON t.id = r.track_id
+         LEFT JOIN artists ar ON ar.id = t.primary_artist_id
+         LEFT JOIN albums al ON al.id = t.album_id
+         LEFT JOIN artwork aw ON aw.id = COALESCE(t.artwork_id, al.artwork_id)
+         WHERE r.rowid > ?1 ORDER BY r.rowid LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![offset, limit], map_library_track)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn get_track_summary(conn: &Connection, track_id: i64) -> Result<Option<TrackSummary>> {
@@ -991,7 +1097,7 @@ fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary> {
     })
 }
 
-fn build_fts_query(raw: &str) -> String {
+pub(crate) fn build_fts_query(raw: &str) -> String {
     raw.split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(|token| format!("\"{token}\"*"))
@@ -1059,6 +1165,53 @@ mod tests {
                 track_peak: Some(0.98),
                 album_peak: Some(0.99),
             },
+        }
+    }
+
+    #[test]
+    fn paginas_estaveis_com_empates_busca_e_ausentes() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn();
+        let root = register_or_get_root(conn, Path::new("/music")).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let track = sample_track(&format!("/music/{i}.flac"), "Água!", &i.to_string());
+            let generation = if i == 0 { 1 } else { 2 };
+            ids.push(upsert_scanned_track(conn, root.id, generation, None, &track).unwrap());
+        }
+        reconcile_missing(conn, root.id, 2, false).unwrap();
+
+        for query in ["", "  ", "agua", "águ", "pink agua", "!"] {
+            assert_eq!(count_tracks(conn, query).unwrap(), 5);
+            let mut found = Vec::new();
+            for offset in [0, 2, 4, 6] {
+                let page = track_page(conn, query, 2, offset).unwrap();
+                assert!(page.len() <= 2);
+                found.extend(page.into_iter().map(|item| item.track.id));
+            }
+            assert_eq!(found, ids[1..]);
+        }
+        assert_eq!(count_tracks(conn, "inexistente").unwrap(), 0);
+        assert!(track_page(conn, "", 0, 0).unwrap().is_empty());
+        assert!(search_tracks(conn, " ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn curingas_sao_literais_para_catalogo_e_cli() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn();
+        let root = register_or_get_root(conn, Path::new("/music")).unwrap();
+        for (i, title) in ["100%", "x_y", "normal"].iter().enumerate() {
+            let item = sample_track(&format!("/music/{i}.wav"), title, &i.to_string());
+            upsert_scanned_track(conn, root.id, 1, None, &item).unwrap();
+        }
+        for (query, title) in [("%", "100%"), ("_", "x_y")] {
+            assert_eq!(count_tracks(conn, query).unwrap(), 1);
+            assert_eq!(search_tracks(conn, query, 20).unwrap()[0].title, title);
+            assert_eq!(
+                track_page(conn, query, 20, 0).unwrap()[0].track.title,
+                title
+            );
         }
     }
 
