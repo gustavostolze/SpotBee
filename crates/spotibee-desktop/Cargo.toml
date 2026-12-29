@@ -28,7 +28,14 @@ zbus = "5.19"
 ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# O adaptador SMTC recebe o HWND do eframe sem FFI no aplicativo.
+raw-window-handle = "0.6"
+souvlaki = { version = "0.9.3", default-features = false }
 tray-icon = { version = "0.24.2", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Testa as conversões de comandos e metadados do SMTC sem iniciar o serviço.
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [dev-dependencies]
 tempfile.workspace = true

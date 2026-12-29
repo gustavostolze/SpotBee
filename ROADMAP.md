@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.10.3 concluída. A próxima entrega é a **2.10.4**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.10.4 concluída. A próxima entrega é a **2.10.5**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -389,7 +389,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - [x] **2.10.1** Atualizar incrementalmente em segundo plano ao abrir e com F5.
 - [x] **2.10.2** Integrar bandeja, instância ativa, fechamento configurável e saída explícita.
 - [x] **2.10.3** Integrar MPRIS no Linux.
-- [ ] **2.10.4** Integrar SMTC no Windows.
+- [x] **2.10.4** Integrar SMTC no Windows.
 - [ ] **2.10.5** Validar áudio, compatibilidade, escalas e desempenho em ambos os sistemas.
 
 **Aceite.** Controles do sistema refletem o mesmo player. Varredura incompleta protege o catálogo. Fechar nunca deixa a aplicação inacessível. Validar execução nativa em Linux e Windows.
@@ -401,6 +401,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 **2.10.2 concluída** — Trava local com ativação por loopback. ksni monitora a disponibilidade do host Linux e tray-icon fornece o menu nativo no Windows. Xvfb com D-Bus isolado confirmou ocultação, áudio contínuo, segunda abertura, perda do host, saída pelos dois menus e preferência desligada. Compilação cruzada Windows x64 aprovada. Aviso de reservatório MP3 ao retomar em posição salva será investigado na 2.10.5. Formatação, Clippy e 111 testes passaram no Linux.
 
 **2.10.3 concluída** — O desktop reutiliza zbus para o serviço org.mpris.MediaPlayer2.spotibee. D-Bus isolado confirmou metadados, Play, pausa oculto, Raise, Seeked, volume, shuffle, repetição, próxima, anterior, Stop e Quit. Testados posição obsoleta e limites. OpenUri desabilitado para manter o escopo do catálogo local. Formatação, Clippy e 112 testes passaram no Linux.
+
+**2.10.4 concluída** — souvlaki e raw-window-handle conectam os controles à janela Win32 sem FFI no aplicativo. Conversões de comandos, posição e estado testadas no Linux. MPRIS revalidado com sessão em pausa. Binário e testes compilados para Windows x64 GNU, incluindo Clippy com Rust 1.95. O SMTC real aguarda o ensaio nativo da 2.10.5. Formatação, Clippy e 114 testes passaram no Linux.
 
 #### Ideias futuras sem etapa definida
 
@@ -433,4 +435,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.10.4.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Integrar SMTC no Windows.
+**Próximo passo previsto · 2.10.5.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Validar áudio, compatibilidade, escalas e desempenho em ambos os sistemas.

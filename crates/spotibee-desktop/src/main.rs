@@ -4,7 +4,7 @@ mod artwork;
 mod catalog;
 mod home;
 mod import;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod media;
 mod player;
 mod playlists;
@@ -69,8 +69,8 @@ fn main() -> eframe::Result {
             let mut import = Import::default();
             import.refresh(config.clone(), cc.egui_ctx.clone());
             Ok(Box::new(App {
-                #[cfg(target_os = "linux")]
-                media: media::Media::new(&cc.egui_ctx),
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                media: media::Media::new(cc),
                 window: window::Window::new(instance, &cc.egui_ctx)?,
                 catalog,
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
@@ -85,7 +85,7 @@ fn main() -> eframe::Result {
 }
 
 struct App {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     media: media::Media,
     window: window::Window,
     config: AppConfig,
@@ -139,7 +139,7 @@ impl eframe::App for App {
                 .start_card(&self.config, source, track, index, total);
         }
         self.player.poll(ctx, &mut self.catalog);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         self.system_controls(ctx);
         if self.window.poll(
             ctx,

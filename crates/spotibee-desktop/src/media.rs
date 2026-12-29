@@ -1,9 +1,14 @@
 use crate::App;
 use eframe::egui::Context;
-use spotibee_core::{PlaybackSnapshot, PlaybackStatus, RepeatMode};
+#[cfg(target_os = "linux")]
+use spotibee_core::RepeatMode;
+use spotibee_core::{PlaybackSnapshot, PlaybackStatus};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 
+#[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(any(target_os = "windows", test))]
+mod smtc;
 
 pub enum Control {
     Raise,
@@ -16,8 +21,11 @@ pub enum Control {
     Previous,
     Seek(i64),
     Position(u64),
+    #[cfg(target_os = "linux")]
     Volume(f32),
+    #[cfg(target_os = "linux")]
     Repeat(RepeatMode),
+    #[cfg(target_os = "linux")]
     Shuffle(bool),
 }
 
@@ -39,10 +47,14 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn new(ctx: &Context) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = &cc.egui_ctx;
         let (tx, events) = mpsc::channel();
         let (state, rx) = mpsc::sync_channel(2);
         let controls = Controls(tx, ctx.clone());
+        #[cfg(target_os = "windows")]
+        smtc::start(cc, controls, rx);
+        #[cfg(target_os = "linux")]
         if let Err(err) = std::thread::Builder::new()
             .name("spotibee-mpris".into())
             .spawn(move || {
@@ -99,8 +111,11 @@ impl App {
                 Control::Previous => controller.previous(),
                 Control::Seek(ms) => controller.seek_relative_ms(ms),
                 Control::Position(ms) => controller.seek_ms(ms),
+                #[cfg(target_os = "linux")]
                 Control::Volume(value) => controller.set_volume(value),
+                #[cfg(target_os = "linux")]
                 Control::Repeat(mode) => controller.set_repeat_mode(mode),
+                #[cfg(target_os = "linux")]
                 Control::Shuffle(on) => controller.set_shuffle(on),
             };
             player.command(result);
