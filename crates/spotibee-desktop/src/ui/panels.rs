@@ -1,6 +1,9 @@
 use super::*;
 
-#[derive(Clone, Copy)]
+use serde::{Deserialize, Serialize};
+use std::{fs, io};
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Side {
     open: bool,
     pinned: bool,
@@ -30,19 +33,41 @@ impl Side {
     }
 }
 
-pub(crate) struct Panels {
-    profile: Option<(bool, bool)>,
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Profile {
     left: Side,
     right: Side,
-    reserved: bool,
+    manual_left: bool,
+    queue: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Panels {
+    profiles: [Option<Profile>; 3],
+    pub(crate) recursive: bool,
     reduced: bool,
+    #[serde(skip)]
+    profile: Option<usize>,
+    #[serde(skip)]
+    manual_left: bool,
+    #[serde(skip)]
+    left: Side,
+    #[serde(skip)]
+    right: Side,
+    #[serde(skip)]
+    reserved: bool,
+    #[serde(skip)]
     pub(super) queue: bool,
 }
 
 impl Default for Panels {
     fn default() -> Self {
         Self {
+            profiles: [None; 3],
+            recursive: true,
             profile: None,
+            manual_left: false,
             left: Side::new(LEFT, false),
             right: Side::new(RIGHT, false),
             reserved: false,
@@ -60,6 +85,72 @@ pub(super) struct Layout {
 }
 
 impl Panels {
+    pub(crate) fn load(db: &Path) -> Self {
+        let path = db.with_file_name("desktop.json");
+        let read = || -> io::Result<Self> {
+            use std::io::Read;
+            let file = fs::File::open(path)?;
+            if file.metadata()?.len() > 65536 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(serde_json::from_reader(io::BufReader::new(
+                file.take(65536),
+            ))?)
+        };
+        read().unwrap_or_else(|err| {
+            if err.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(error=%err, "Usando preferências padrão");
+            }
+            Self::default()
+        })
+    }
+
+    pub(crate) fn save(&mut self, db: &Path) -> io::Result<()> {
+        self.remember();
+        let temp = db.with_file_name("desktop.json.tmp");
+        fs::write(&temp, serde_json::to_vec(self)?)?;
+        fs::rename(temp, db.with_file_name("desktop.json"))
+    }
+
+    fn remember(&mut self) {
+        if let Some(i) = self.profile {
+            self.profiles[i] = Some(Profile {
+                left: self.left,
+                right: self.right,
+                manual_left: self.manual_left,
+                queue: self.queue,
+            });
+        }
+    }
+
+    fn switch(&mut self, w: f32) {
+        let i = usize::from(w >= 900.) + usize::from(w >= 1280.);
+        if self.profile != Some(i) {
+            self.remember();
+            self.profile = Some(i);
+            let p = self.profiles[i].unwrap_or(Profile {
+                left: Side::new(LEFT, w >= 1080.),
+                right: Side::new(RIGHT, i == 2),
+                manual_left: false,
+                queue: false,
+            });
+            self.left = p.left;
+            self.right = p.right;
+            self.left.width = self.left.width.clamp(204., 340.);
+            self.right.width = self.right.width.clamp(252., 400.);
+            self.manual_left = p.manual_left;
+            self.queue = p.queue;
+        }
+        if !self.manual_left {
+            self.left = Side::new(self.left.width, w >= 1080.);
+        }
+    }
+
+    fn reset_layout(&mut self) {
+        self.profiles.fill(None);
+        self.profile = None;
+    }
+
     pub(super) fn toggle_queue(&mut self) {
         self.queue = !self.queue || !self.right.open;
         self.right.open = true;
@@ -71,12 +162,7 @@ impl Panels {
     }
 
     pub(super) fn layout(&mut self, ui: &Ui, w: f32, h: f32) -> Layout {
-        let profile = (w >= 1080., w >= 1280.);
-        if self.profile != Some(profile) {
-            self.profile = Some(profile);
-            self.left = Side::new(self.left.width, profile.0);
-            self.right = Side::new(self.right.width, profile.1);
-        }
+        self.switch(w);
         let ctx = ui.ctx();
         if !shortcuts::overlay_open(ctx) && !ctx.text_edit_focused() {
             let escape = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -189,6 +275,10 @@ impl App {
         let toggle = rect(18., 73., 36., 36.);
         let left = button(ui, toggle, "Biblioteca", self.panels.left.open);
         left.context_menu(|ui| {
+            if ui.button("Restaurar layout padrão").clicked() {
+                self.panels.reset_layout();
+                ui.close();
+            }
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
         });
         for y in [85., 91., 97.] {
@@ -196,15 +286,18 @@ impl App {
                 .line_segment([pos2(27., y), pos2(45., y)], Stroke::new(1.8, SUB));
         }
         if left.clicked() {
+            self.panels.manual_left = true;
             self.panels.left.toggle(&mut self.panels.right);
         }
         if nav >= 200. {
+            let pinned = self.panels.left.pinned;
             pin(
                 ui,
                 &mut self.panels.left,
                 rect(nav - 46., 73., 36., 36.),
                 "Fixar biblioteca",
             );
+            self.panels.manual_left |= pinned != self.panels.left.pinned;
             resize(ui, &mut self.panels.left, nav, h, false);
         }
         if info > 0. {
@@ -241,6 +334,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perfis_retornam_apos_redimensionar_e_reabrir() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("library.db");
+        let mut p = Panels::default();
+        p.switch(1280.);
+        p.left.width = 300.;
+        p.manual_left = true;
+        p.left.open = false;
+        p.queue = true;
+        p.switch(950.);
+        assert!(!p.left.open);
+        p.switch(1100.);
+        assert!(p.left.open);
+        p.switch(768.);
+        assert!(!p.queue);
+        p.right.width = 810.;
+        p.save(&db)?;
+        let mut p = Panels::load(&db);
+        p.switch(1500.);
+        assert!(p.queue && !p.left.open && p.left.pinned);
+        assert_eq!(p.left.width, 300.);
+        p.switch(600.);
+        assert_eq!(p.right.width, 400.);
+        p.reset_layout();
+        p.switch(1280.);
+        assert!(p.left.open && !p.queue);
+        assert_eq!(p.left.width, LEFT);
+        fs::write(db.with_file_name("desktop.json"), "{")?;
+        assert!(Panels::load(&db).recursive);
+        assert!(!db.exists());
+        Ok(())
+    }
 
     #[test]
     fn fixa_sem_roubar_espaco_e_fecha_so_o_painel_livre() {

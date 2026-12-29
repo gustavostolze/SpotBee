@@ -14,6 +14,9 @@ eframe = { version = "0.38.1", default-features = false, features = ["default_fo
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 rfd = "0.18"
+# Preferências locais tipadas, sem alterar o schema compartilhado com a CLI.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 spotibee-core.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

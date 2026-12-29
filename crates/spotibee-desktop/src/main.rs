@@ -51,13 +51,16 @@ fn main() -> eframe::Result {
                 Some(dir) => AppConfig::from_base_dir(dir),
                 None => AppConfig::from_system_dirs()?,
             };
+            let panels = ui::Panels::load(config.db_path());
+            let mut catalog = Catalog::new(config.clone(), cc.egui_ctx.clone())?;
+            catalog.recursive = panels.recursive;
             Ok(Box::new(App {
-                catalog: Catalog::new(config.clone(), cc.egui_ctx.clone())?,
+                catalog,
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
                 player: Player::new(cc.egui_ctx.clone(), config.clone())?,
                 import: Import::default(),
                 wheel: ui::Wheel::default(),
-                panels: ui::Panels::default(),
+                panels,
                 config,
             }))
         }),
@@ -76,6 +79,10 @@ struct App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.panels.recursive = self.catalog.recursive;
+        if let Err(err) = self.panels.save(self.config.db_path()) {
+            tracing::warn!(error=%err, "Falha ao salvar preferências");
+        }
         if let Err(err) = self.player.controller.flush_desktop() {
             tracing::error!(error=%err,"Falha ao salvar a sessão");
         }
