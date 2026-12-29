@@ -46,7 +46,7 @@ impl Player {
     ) {
         let result = self.controller.play_catalog(
             config.clone(),
-            catalog.view.source.clone(),
+            catalog.view.ordered_source(),
             catalog.view.query.clone(),
             track,
             index,

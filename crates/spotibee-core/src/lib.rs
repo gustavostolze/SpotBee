@@ -17,7 +17,8 @@ pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, CoverEdit, Directory, Entry, ExtraTag,
     LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PlaybackSnapshot, PlaybackState,
     PlaybackStatus, PlayerEvent, PlaylistOccurrence, PlaylistSummary, QueueItem, RepeatMode,
-    ReplayGain, ScanProgress, ScanReport, TrackArtist, TrackDetail, TrackSummary,
+    ReplayGain, ScanProgress, ScanReport, SortKey, TrackArtist, TrackDetail, TrackOrder,
+    TrackSummary,
 };
 pub use scanner::ScanOptions;
 pub use service::LibraryService;

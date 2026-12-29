@@ -1,5 +1,5 @@
 use super::library_repo::map_library_track;
-use crate::{Collection, Directory, Entry, LibraryTrack, Result};
+use crate::{Collection, Directory, Entry, LibraryTrack, Result, SortKey, TrackOrder};
 use rusqlite::{Connection, params};
 
 pub(crate) fn directory(
@@ -77,75 +77,141 @@ pub(crate) fn directory(
 }
 
 // A lista e a captura da fila compartilham os mesmos predicados e desempates.
-macro_rules! collection_sql {
-    ($from:literal,$order:literal,$id:expr) => {
-        collection_sql!($from,$order,$id,"NULL","NULL")
-    };
-    ($from:literal,$order:literal,$id:expr,$occurrence:literal,$date:literal) => {
+macro_rules! statements {
+    ($from:literal, $order:expr, $id:expr, $occurrence:literal, $date:literal) => {
         (
             concat!(
                 "SELECT t.id,t.path,t.title,ar.name,al.title,t.track_number,t.disc_number,t.year,
-           t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,count(*) OVER(),",$occurrence,",",$date," ",
-                $from,
-                " ORDER BY ",
-                $order,
-                " LIMIT ?5 OFFSET ?6"
+                 t.duration_ms,t.codec,t.is_missing,aw.cache_path,t.primary_artist_id,t.album_id,t.rating,
+                 count(*) OVER(),", $occurrence, ",", $date, " ", $from,
+                " ORDER BY ", $order, " LIMIT ?5 OFFSET ?6"
             ),
             concat!(
                 "INSERT INTO active(position,track_id,source_id) SELECT row_number() OVER(ORDER BY ",
-                $order,
-                ")-1,t.id,",$occurrence," ",
-                $from
+                $order, ")-1,t.id,", $occurrence, " ", $from
             ),
             $id,
         )
     };
 }
 
-fn sql(source: &Collection) -> (&'static str, &'static str, i64) {
-    match source {
-        Collection::Playlist(id)=>collection_sql!(
+// Só literais entram no SQL. A direção não inverte o desempate por ID.
+macro_rules! collection_sql {
+    ($order:expr,$from:literal,$default:literal,$id:expr) => {
+        collection_sql!(
+            $order,
+            $from,
+            $default,
+            $id,
+            "NULL",
+            "NULL",
+            "t.id",
+            "t.added_at"
+        )
+    };
+    ($order:expr,$from:literal,$default:literal,$id:expr,$occ:literal,$date:literal,$tie:literal,$added:literal) => {{
+        macro_rules! select {
+            ($key:expr) => {
+                statements!($from, concat!($key, ",", $tie), $id, $occ, $date)
+            };
+        }
+        macro_rules! direction {
+            ($key:literal,$desc:expr) => {
+                if $desc {
+                    select!(concat!($key, " DESC NULLS LAST"))
+                } else {
+                    select!(concat!($key, " ASC NULLS LAST"))
+                }
+            };
+        }
+        match $order {
+            Some(TrackOrder { key, descending }) => match key {
+                SortKey::Title => direction!("t.title COLLATE NOCASE", descending),
+                SortKey::Artist => direction!("ar.name COLLATE NOCASE", descending),
+                SortKey::Album => direction!("al.title COLLATE NOCASE", descending),
+                SortKey::Duration => direction!("t.duration_ms", descending),
+                SortKey::Rating => direction!("t.rating", descending),
+                SortKey::Year => direction!("t.year", descending),
+                SortKey::Plays => direction!("t.play_count", descending),
+                SortKey::LastPlayed => direction!("t.last_played_at", descending),
+                SortKey::Disc if descending => {
+                    select!("t.disc_number DESC,t.track_number DESC NULLS LAST")
+                }
+                SortKey::Disc => select!("t.disc_number,t.track_number NULLS LAST"),
+                SortKey::Added => direction!($added, descending),
+                SortKey::Relevance => select!($default),
+            },
+            None => select!($default),
+        }
+    }};
+}
+
+fn sql(source: &Collection, fts: bool) -> (&'static str, &'static str, i64) {
+    let order = source.order();
+    match source.base() {
+        Collection::Ordered(inner, _) => sql(inner,fts),
+        Collection::Playlist(id)=>collection_sql!(order,
             "FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
             WHERE pt.playlist_id=?1 AND instr(lower(t.title),lower(?2))>0",
-            "pt.position",*id,"pt.id","strftime('%d/%m/%Y %H:%M',pt.added_at,'unixepoch','localtime')"),
-        Collection::Favorites=>collection_sql!(
+            "pt.position",*id,"pt.id","strftime('%d/%m/%Y %H:%M',pt.added_at,'unixepoch','localtime')","pt.id","pt.added_at"),
+        Collection::Favorites=>collection_sql!(order,
             "FROM favorites f JOIN tracks t ON t.id=f.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
             WHERE ?1=0 AND instr(lower(t.title),lower(?2))>0",
-            "f.added_at DESC,t.id",0,"NULL","strftime('%d/%m/%Y %H:%M',f.added_at,'unixepoch','localtime')"),
-        Collection::Folder(id,_,_) => collection_sql!(
+            "f.added_at DESC",0,"NULL","strftime('%d/%m/%Y %H:%M',f.added_at,'unixepoch','localtime')","t.id","f.added_at"),
+        Collection::Folder(id,_,_) => collection_sql!(order,
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
              WHERE t.is_missing=0 AND t.root_id=?1 AND instr(replace(t.path,char(92),'/'),?3)=1
              AND (?4 OR instr(substr(replace(t.path,char(92),'/'),length(?3)+1),'/')=0)
-             AND instr(lower(t.title),lower(?2))>0","t.title COLLATE NOCASE,t.id",*id),
-        Collection::Album(id) => collection_sql!(
+             AND instr(lower(t.title),lower(?2))>0","t.title COLLATE NOCASE",*id),
+        Collection::Album(id) => collection_sql!(order,
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
              WHERE t.is_missing=0 AND t.album_id=?1 AND instr(lower(t.title),lower(?2))>0",
-            "t.disc_number,t.track_number IS NULL,t.track_number,t.title COLLATE NOCASE,t.id",*id),
-        Collection::Tracks => collection_sql!(
+            "t.disc_number,t.track_number IS NULL,t.track_number,t.title COLLATE NOCASE",*id),
+        Collection::Tracks if fts => {
+            macro_rules! ranked {
+                ($rank:literal) => {
+                    collection_sql!(order,
+                        "FROM tracks_fts f JOIN tracks t ON t.id=f.rowid LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+                         LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+                         WHERE ?1=0 AND tracks_fts MATCH ?2 AND t.is_missing=0",
+                        $rank,0)
+                };
+            }
+            if order == Some(TrackOrder {key:SortKey::Relevance,descending:true}) {
+                ranked!("f.rank DESC,t.title COLLATE NOCASE")
+            } else {
+                ranked!("f.rank,t.title COLLATE NOCASE")
+            }
+        }
+        Collection::Tracks => collection_sql!(order,
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
-             WHERE t.is_missing=0 AND ?1=0 AND instr(lower(t.title),lower(?2))>0",
-            "t.title COLLATE NOCASE,t.id",0),
-        Collection::Artist(id) => collection_sql!(
+             WHERE t.is_missing=0 AND ?1=0 AND (?2='' OR instr(t.title,?2)>0 OR instr(ar.name,?2)>0
+                OR instr(al.title,?2)>0 OR instr(t.path,?2)>0)",
+            "t.title COLLATE NOCASE",0),
+        Collection::Artist(id) => collection_sql!(order,
             "FROM tracks t LEFT JOIN artists ar ON ar.id=t.primary_artist_id
              LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
              WHERE t.is_missing=0 AND (t.primary_artist_id=?1 OR al.album_artist_id=?1 OR
                 EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id=t.id AND ta.artist_id=?1))
              AND instr(lower(t.title),lower(?2))>0",
-            "t.title COLLATE NOCASE,t.id",*id),
+            "t.title COLLATE NOCASE",*id),
     }
 }
 
-fn folder_args(source: &Collection) -> (&str, bool) {
-    if let Collection::Folder(_, path, recursive) = source {
-        (path, *recursive)
-    } else {
-        ("", false)
+fn search<'a>(source: &Collection, filter: &'a str) -> (bool, std::borrow::Cow<'a, str>) {
+    if source.base() == &Collection::Tracks {
+        let fts = super::library_repo::build_fts_query(filter);
+        if !fts.is_empty() {
+            return (true, fts.into());
+        }
+        return (false, filter.trim().into());
     }
+    (false, filter.into())
 }
 
 pub(crate) fn page(
@@ -155,8 +221,12 @@ pub(crate) fn page(
     limit: usize,
     offset: usize,
 ) -> Result<(usize, Vec<LibraryTrack>)> {
-    let (select, _, id) = sql(source);
-    let (prefix, recursive) = folder_args(source);
+    let (fts, filter) = search(source, filter);
+    let (select, _, id) = sql(source, fts);
+    let (prefix, recursive) = match source.base() {
+        Collection::Folder(_, path, recursive) => (path.as_str(), *recursive),
+        _ => ("", false),
+    };
     let mut stmt = conn.prepare_cached(select)?;
     let mut count = 0;
     let rows = stmt
@@ -172,8 +242,9 @@ pub(crate) fn page(
 }
 
 pub(crate) fn capture(conn: &Connection, source: &Collection, filter: &str) -> Result<usize> {
-    let (_, insert, id) = sql(source);
-    if let Collection::Folder(_, path, recursive) = source {
+    let (fts, filter) = search(source, filter);
+    let (_, insert, id) = sql(source, fts);
+    if let Collection::Folder(_, path, recursive) = source.base() {
         return Ok(conn.execute(insert, params![id, filter, path, recursive])?);
     }
     Ok(conn.execute(insert, params![id, filter])?)

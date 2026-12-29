@@ -4,7 +4,7 @@ pub mod track;
 
 pub use library::{
     Artwork, Collection, CoverEdit, Directory, Entry, LibraryRoot, ListTracksFilter,
-    PlaylistOccurrence, PlaylistSummary, ScanProgress, ScanReport,
+    PlaylistOccurrence, PlaylistSummary, ScanProgress, ScanReport, SortKey, TrackOrder,
 };
 pub use playback::{
     Occurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, QueueItem, RepeatMode,

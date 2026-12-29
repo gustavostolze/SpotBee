@@ -1,0 +1,247 @@
+use super::*;
+use spotibee_core::{Collection, SortKey, TrackOrder};
+
+fn name(key: SortKey, dated: bool) -> &'static str {
+    match key {
+        SortKey::Title => "Título",
+        SortKey::Artist => "Artista",
+        SortKey::Album => "Álbum",
+        SortKey::Duration => "Duração",
+        SortKey::Rating => "Avaliação",
+        SortKey::Year => "Ano",
+        SortKey::Plays => "Reproduções",
+        SortKey::LastPlayed => "Última reprodução",
+        SortKey::Disc => "Disco e faixa",
+        SortKey::Added if dated => "Inclusão na playlist",
+        SortKey::Added => "Inclusão na biblioteca",
+        SortKey::Relevance => "Relevância",
+    }
+}
+
+fn change(current: Option<TrackOrder>, key: SortKey) -> TrackOrder {
+    let descending = match current {
+        Some(order) if order.key == key => !order.descending,
+        _ => matches!(
+            key,
+            SortKey::Added | SortKey::LastPlayed | SortKey::Plays | SortKey::Rating
+        ),
+    };
+    TrackOrder { key, descending }
+}
+
+fn column(ui: &Ui, x: f32, title: &str, key: SortKey, current: Option<TrackOrder>) -> bool {
+    let width = if title.is_empty() {
+        20.
+    } else {
+        title.chars().count() as f32 * 7.5
+    };
+    let area = rect(x - 3., 135., width + 15., 28.);
+    let response = hit(ui, area, if title.is_empty() { "duration" } else { title })
+        .on_hover_text(format!("Ordenar por {}", name(key, true)));
+    focus_outline(ui, &response, area);
+    let active = current.filter(|o| o.key == key);
+    let color = if active.is_some() || response.hovered() {
+        GOLD
+    } else {
+        MUTED
+    };
+    if key == SortKey::Duration {
+        icon(ui, Icon::Time, rect(x, 140., 18., 18.));
+    } else {
+        label(ui, x, 149., title, 11., color);
+    }
+    if let Some(order) = active {
+        let y = if order.descending { 3. } else { -3. };
+        let p = pos2(x + width + 5., 149.);
+        ui.painter().add(Shape::convex_polygon(
+            vec![p + vec2(-4., -y), p + vec2(4., -y), p + vec2(0., y)],
+            GOLD,
+            Stroke::NONE,
+        ));
+    }
+    response.clicked()
+}
+
+impl App {
+    pub(super) fn sort_header(&mut self, ui: &Ui, x: f32, width: f32) -> bool {
+        let view = &self.catalog.view;
+        let current = view.effective_order();
+        let playlist = matches!(view.source, Collection::Playlist(_));
+        let dated = playlist || matches!(view.source, Collection::Favorites);
+        let search =
+            view.source == Collection::Tracks && view.query.chars().any(char::is_alphanumeric);
+        let mut selected = None;
+        let area = rect(x, 135., 33., 28.);
+        let button =
+            hit(ui, area, "sort_selector").on_hover_text("Ordenação e coluna de avaliação");
+        focus_outline(ui, &button, area);
+        let p = area.center();
+        for i in 0..3 {
+            let start = p + vec2(-10., (i - 1) as f32 * 5.);
+            ui.painter().line_segment(
+                [start, start + vec2(19. - i as f32 * 5., 0.)],
+                Stroke::new(
+                    1.7,
+                    if button.hovered() || view.order.is_some() {
+                        GOLD
+                    } else {
+                        SUB
+                    },
+                ),
+            );
+        }
+        Popup::menu(&button).show(|ui| {
+            ui.set_min_width(188.);
+            ui.strong("Ordenar por");
+            if playlist
+                && ui
+                    .selectable_label(current.is_none(), "Ordem personalizada")
+                    .clicked()
+            {
+                selected = Some(None);
+            }
+            for key in SortKey::PLAYLIST
+                .into_iter()
+                .chain(search.then_some(SortKey::Relevance))
+            {
+                let active = current.is_some_and(|o| o.key == key);
+                if ui.selectable_label(active, name(key, dated)).clicked() {
+                    selected = Some(Some(change(current, key)));
+                }
+            }
+            if let Some(order) = current {
+                ui.separator();
+                for descending in [false, true] {
+                    let label = match (order.key, descending) {
+                        (SortKey::Added | SortKey::LastPlayed, true) => "Mais recentes primeiro",
+                        (SortKey::Added | SortKey::LastPlayed, false) => "Mais antigas primeiro",
+                        (SortKey::Relevance, false) => "Mais relevantes primeiro",
+                        (SortKey::Relevance, true) => "Menos relevantes primeiro",
+                        (_, true) => "Decrescente",
+                        (_, false) => "Crescente",
+                    };
+                    if ui
+                        .selectable_label(order.descending == descending, label)
+                        .clicked()
+                    {
+                        selected = Some(Some(TrackOrder {
+                            descending,
+                            ..order
+                        }));
+                    }
+                }
+            }
+            if width >= 420. {
+                ui.separator();
+                ui.checkbox(&mut self.catalog.show_rating, "Mostrar coluna de nota");
+            }
+            if selected.is_some() {
+                ui.close();
+            }
+        });
+
+        let columns = rows::columns(x, width);
+        let rating = width >= 420. && self.catalog.show_rating;
+        if let Some(order) = current {
+            let visible = match order.key {
+                SortKey::Title | SortKey::Duration => true,
+                SortKey::Artist | SortKey::Album => columns.is_some(),
+                SortKey::Rating => rating,
+                SortKey::Added => dated,
+                _ => false,
+            };
+            if !visible {
+                let end = columns.map_or(
+                    x + width - if dated { 170. } else { 110. },
+                    |(artist, _)| artist - 6.,
+                );
+                if end > x + 140. {
+                    let direction = if order.descending {
+                        "decrescente"
+                    } else {
+                        "crescente"
+                    };
+                    cell(
+                        ui,
+                        x + 114.,
+                        end,
+                        149.,
+                        &format!("{} · {direction}", name(order.key, dated)),
+                        11.,
+                        GOLD,
+                    );
+                }
+            }
+        }
+        let mut header = |start, title, key| {
+            if column(ui, start, title, key, current) {
+                selected = Some(Some(change(current, key)));
+            }
+        };
+        header(x + 44., "TÍTULO", SortKey::Title);
+        if let Some((artist, album)) = columns {
+            header(artist, "ARTISTA", SortKey::Artist);
+            header(album, "ÁLBUM", SortKey::Album);
+        }
+        if rating {
+            header(
+                x + width - if dated { 161. } else { 100. },
+                "NOTA",
+                SortKey::Rating,
+            );
+        }
+        if dated {
+            header(x + width - 113., "INCLUSÃO", SortKey::Added);
+        }
+        header(x + width - 31., "", SortKey::Duration);
+        if let Some(order) = selected {
+            self.catalog.sort(order);
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cabecalho_inverte_o_criterio_ativo_sem_trocar_a_coluna() {
+        let ctx = Context::default();
+        let mut current = None;
+        let mut frame = |events| {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if column(ui, 44., "TÍTULO", SortKey::Title, current) {
+                        current = Some(change(current, SortKey::Title));
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            current
+        };
+        frame(vec![]);
+        for descending in [false, true, false] {
+            let pos = pos2(60., 149.);
+            let event = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), event(true)]);
+            assert_eq!(
+                frame(vec![event(false)]),
+                Some(TrackOrder {
+                    key: SortKey::Title,
+                    descending
+                })
+            );
+        }
+    }
+}

@@ -86,6 +86,68 @@ pub enum Collection {
     Playlist(i64),
     Favorites,
     Folder(i64, String, bool),
+    Ordered(Box<Collection>, TrackOrder),
+}
+
+impl Collection {
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Ordered(source, _) => source.base(),
+            source => source,
+        }
+    }
+
+    pub fn ordered(&self, order: Option<TrackOrder>) -> Self {
+        match order {
+            Some(order) => Self::Ordered(Box::new(self.base().clone()), order),
+            None => self.base().clone(),
+        }
+    }
+
+    pub fn order(&self) -> Option<TrackOrder> {
+        match self {
+            Self::Ordered(_, order) => Some(*order),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackOrder {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+/// Identificadores persistidos pela migração 0007. A relevância só existe na busca.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SortKey {
+    Title = 1,
+    Artist = 2,
+    Album = 3,
+    Duration = 4,
+    Rating = 5,
+    Year = 6,
+    Plays = 7,
+    LastPlayed = 8,
+    Disc = 9,
+    Added = 10,
+    Relevance = 11,
+}
+
+impl SortKey {
+    pub const PLAYLIST: [Self; 10] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::Duration,
+        Self::Rating,
+        Self::Year,
+        Self::Plays,
+        Self::LastPlayed,
+        Self::Disc,
+        Self::Added,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

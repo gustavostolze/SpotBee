@@ -437,6 +437,8 @@ Estender `LibraryService` por operações tipadas, preservando funções por nom
 | Favoritas | Persistir vínculo único por faixa e data, separado de rating e das duplicatas das playlists comuns. |
 | Seleção | Representar a visão selecionada com exceções e processar lotes transacionais sem carregar todas as faixas na UI. |
 
+A migração 0007 guarda o critério e o sentido em `playlist_views`, com uma preferência independente para Favoritas. Voltar à ordem personalizada remove a preferência da playlist e preserva as posições, datas e identidades das ocorrências. O seletor à esquerda de Título inclui colunas ocultas. A tabela e a captura da fila usam os mesmos critérios de ordenação.
+
 Ordenar no SQLite antes de paginar, com critérios permitidos e consultas parametrizadas. Desempatar por ID da faixa ou ocorrência e deixar notas ausentes por último em ambas as direções. Oferecer ordem personalizada, inclusão recente ou antiga, título, artista, álbum, duração e avaliação. Conforme o contexto, incluir ano, contagem, última reprodução, disco/faixa, inclusão na biblioteca ou relevância FTS5. No arraste, indicar destino, rolar nas bordas, aceitar Esc e atualizar o intervalo afetado em transação. Fora da ordem personalizada, oferecer retorno explícito a ela.
 
 ### Home e desempenho · 2.8 a 2.10

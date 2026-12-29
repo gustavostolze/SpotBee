@@ -6,6 +6,7 @@ mod playlists;
 mod queue;
 mod rows;
 mod shortcuts;
+mod sort;
 mod transport;
 
 use std::path::Path;
@@ -369,6 +370,15 @@ impl App {
         }
         focus_outline(ui, &response, field);
         if response.changed() {
+            if self
+                .catalog
+                .view
+                .order
+                .is_some_and(|o| o.key == spotibee_core::SortKey::Relevance)
+                && !self.catalog.view.query.chars().any(char::is_alphanumeric)
+            {
+                self.catalog.view.order = None;
+            }
             if was_empty && !local_only && !self.catalog.view.global {
                 let query = std::mem::take(&mut self.catalog.view.query);
                 self.catalog.visit(crate::catalog::View {
@@ -433,42 +443,11 @@ impl App {
             FontId::proportional(14.),
             MUTED,
         );
-        label(ui, x + 6., 149., "#", 12., MUTED);
-        label(ui, x + 44., 149., "TÍTULO", 12., MUTED);
-        if let Some((artist, album)) = rows::columns(x, width) {
-            label(ui, artist, 149., "ARTISTA", 12., MUTED);
-            label(ui, album, 149., "ÁLBUM", 12., MUTED);
+        if self.sort_header(ui, x, width) {
+            ui.ctx().request_repaint();
+            return;
         }
-        let dated = matches!(
-            self.catalog.view.source,
-            spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
-        );
-        let room = width >= 420.;
-        if room {
-            let start = x + width - if dated { 165. } else { 104. };
-            let toggle = hit(ui, rect(start, 136., 46., 26.), "rating_column")
-                .on_hover_text("Mostrar ou ocultar notas");
-            if toggle.clicked() {
-                self.catalog.show_rating = !self.catalog.show_rating;
-            }
-            label(
-                ui,
-                start + 4.,
-                149.,
-                if self.catalog.show_rating {
-                    "NOTA −"
-                } else {
-                    "NOTA +"
-                },
-                11.,
-                MUTED,
-            );
-        }
-        let show_rating = room && self.catalog.show_rating;
-        if dated {
-            label(ui, x + width - 113., 149., "INCLUSÃO", 11., MUTED);
-        }
-        icon(ui, Icon::Time, rect(x + width - 29., 140., 18., 18.));
+        let show_rating = width >= 420. && self.catalog.show_rating;
         ui.painter().rect_filled(rect(x, 168., width, 1.), 0., LINE);
 
         let mut bottom = h;

@@ -10,7 +10,7 @@ use crate::model::{
     ScanReport, TrackDetail, TrackSummary,
 };
 use crate::scanner::{LibraryScanner, ScanOptions};
-use crate::{Collection, Directory, Entry, db::browse};
+use crate::{Collection, Directory, Entry, SortKey, TrackOrder, db::browse};
 
 /// Fachada pública de biblioteca do `spotibee-core`.
 /// Todas as UIs (CLI, Desktop, Android) devem consultar e mutar a biblioteca exclusivamente por aqui.
@@ -295,6 +295,46 @@ impl LibraryService {
         Ok(())
     }
 
+    /// Um ID ausente representa Favoritas. Sem preferência, vale a ordem da coleção.
+    pub fn playlist_order(&self, id: Option<i64>) -> Result<Option<TrackOrder>> {
+        use rusqlite::OptionalExtension;
+        let saved = self
+            .db
+            .conn()
+            .query_row(
+                "SELECT sort_key, descending FROM playlist_views WHERE playlist_id IS ?1",
+                [id],
+                |row| Ok((row.get::<_, u8>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        Ok(saved.and_then(|(code, descending)| {
+            SortKey::PLAYLIST
+                .into_iter()
+                .find(|key| *key as u8 == code)
+                .map(|key| TrackOrder { key, descending })
+        }))
+    }
+
+    pub fn save_playlist_order(&self, id: Option<i64>, order: Option<TrackOrder>) -> Result<()> {
+        if let Some(order) = order {
+            if !SortKey::PLAYLIST.contains(&order.key) {
+                return Err(SpotibeeError::InvalidInput(
+                    "Ordenação inválida para playlist".into(),
+                ));
+            }
+            self.db.conn().execute(
+                "INSERT INTO playlist_views(playlist_id,sort_key,descending) VALUES(?1,?2,?3)
+                 ON CONFLICT DO UPDATE SET sort_key=excluded.sort_key, descending=excluded.descending",
+                rusqlite::params![id, order.key as u8, order.descending],
+            )?;
+        } else {
+            self.db
+                .conn()
+                .execute("DELETE FROM playlist_views WHERE playlist_id IS ?1", [id])?;
+        }
+        Ok(())
+    }
+
     pub fn playlist_by_id(&self, id: i64) -> Result<Option<PlaylistSummary>> {
         library_repo::playlist_by_id(self.db.conn(), id)
     }
@@ -378,6 +418,71 @@ impl LibraryService {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferencias_por_playlist_e_favoritas_nao_reescrevem_ocorrencias() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at,rating)
+            VALUES(1,1,'a',1,1,'x',1,'C',1,'wav',0,0,NULL),(2,1,'b',1,1,'x',1,'B',1,'wav',0,0,0),
+                  (3,1,'c',1,1,'x',1,'A',1,'wav',0,0,70)").unwrap();
+        let id = lib.create_playlist("Lista", None).unwrap();
+        let other = lib.create_playlist("Outra", None).unwrap();
+        for track in [1, 3, 2, 3, 1] {
+            lib.append_checked(id, track, true).unwrap();
+        }
+        let original = lib.playlist_occurrences(id, 10, 0).unwrap();
+        let list = Collection::Playlist(id);
+        let order = TrackOrder {
+            key: SortKey::Rating,
+            descending: true,
+        };
+        lib.save_playlist_order(Some(id), Some(order)).unwrap();
+        lib.save_playlist_order(None, Some(order)).unwrap();
+        lib.save_playlist_order(
+            None,
+            Some(TrackOrder {
+                descending: false,
+                ..order
+            }),
+        )
+        .unwrap();
+        assert_eq!(lib.playlist_order(Some(other)).unwrap(), None);
+        assert!(!lib.playlist_order(None).unwrap().unwrap().descending);
+        assert_eq!(lib.playlist_order(Some(id)).unwrap(), Some(order));
+        assert!(
+            lib.save_playlist_order(
+                Some(id),
+                Some(TrackOrder {
+                    key: SortKey::Relevance,
+                    ..order
+                })
+            )
+            .is_err()
+        );
+        for (descending, expected) in [(true, [1, 3, 2, 0, 4]), (false, [2, 1, 3, 0, 4])] {
+            let source = list.ordered(Some(TrackOrder {
+                descending,
+                ..order
+            }));
+            let mut ids = Vec::new();
+            for offset in [0, 2, 4] {
+                let (count, rows) = lib.collection_page(&source, "", 2, offset).unwrap();
+                assert_eq!(count, 5);
+                ids.extend(rows.iter().map(|item| item.occurrence_id.unwrap()));
+            }
+            assert_eq!(ids, expected.map(|i: usize| original[i].id));
+        }
+        for key in SortKey::PLAYLIST {
+            for descending in [true, false] {
+                let source = list.ordered(Some(TrackOrder { key, descending }));
+                assert_eq!(lib.collection_page(&source, "", 3, 1).unwrap().1.len(), 3);
+            }
+        }
+        lib.save_playlist_order(Some(id), None).unwrap();
+        assert_eq!(lib.playlist_order(Some(id)).unwrap(), None);
+        assert_eq!(lib.playlist_occurrences(id, 10, 0).unwrap(), original);
+    }
 
     #[test]
     fn avaliacao_preserva_legado_e_distingue_zero_de_ausencia() {

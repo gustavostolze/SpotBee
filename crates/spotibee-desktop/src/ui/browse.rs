@@ -188,7 +188,7 @@ impl App {
                     self.player
                         .command(self.player.controller.enqueue_collection(
                             self.config.clone(),
-                            self.catalog.view.source.clone(),
+                            self.catalog.view.ordered_source(),
                             self.catalog.view.query.clone(),
                             first.clone(),
                             self.catalog.count(),

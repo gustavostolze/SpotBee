@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context};
 use spotibee_core::{
-    AppConfig, Collection, Directory, Entry, LibraryService, LibraryTrack, Result, TrackDetail,
+    AppConfig, Collection, Directory, Entry, LibraryService, LibraryTrack, Result, SortKey,
+    TrackDetail, TrackOrder,
 };
 
 use crate::playlists::{Lists, Task, Update};
@@ -13,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Remember(Option<i64>, Option<TrackOrder>),
     Rate(i64, Option<u8>),
     Playlist(Task),
     Tree(i64, String, usize),
@@ -41,6 +43,7 @@ enum Reply {
 
 #[derive(Default)]
 struct Page {
+    order: Option<TrackOrder>,
     header: Option<(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)>,
     count: usize,
     offset: usize,
@@ -67,7 +70,7 @@ impl Page {
             });
         }
         if !matches!(source, Collection::Tracks) {
-            let header = if let Collection::Playlist(id) = source {
+            let header = if let Collection::Playlist(id) = source.base() {
                 match library.playlist_by_id(*id)? {
                     Some(info) => Some((info, library.playlist_covers(*id)?)),
                     None => return Err(spotibee_core::SpotibeeError::NotFound("playlist".into())),
@@ -75,9 +78,16 @@ impl Page {
             } else {
                 None
             };
-            let (count, rows) = library.collection_page(source, query, PAGE, offset)?;
+            let order = match source {
+                Collection::Playlist(id) => library.playlist_order(Some(*id))?,
+                Collection::Favorites => library.playlist_order(None)?,
+                _ => source.order(),
+            };
+            let (count, rows) =
+                library.collection_page(&source.ordered(order), query, PAGE, offset)?;
             return Ok(Self {
                 header,
+                order,
                 count,
                 offset,
                 rows,
@@ -123,6 +133,7 @@ pub struct Tree {
 
 #[derive(Default, Clone)]
 pub struct View {
+    pub order: Option<TrackOrder>,
     pub root: String,
     pub global: bool,
     pub local: bool,
@@ -132,6 +143,30 @@ pub struct View {
     pub query: String,
     pub selected: Option<(usize, spotibee_core::TrackSummary)>,
     pub scroll: f32,
+}
+
+impl View {
+    pub fn ordered_source(&self) -> Collection {
+        self.source.ordered(self.order)
+    }
+
+    pub fn effective_order(&self) -> Option<TrackOrder> {
+        self.order.or_else(|| {
+            let key = match self.source {
+                Collection::Playlist(_) => return None,
+                Collection::Album(_) => SortKey::Disc,
+                Collection::Favorites => SortKey::Added,
+                Collection::Tracks if self.query.chars().any(char::is_alphanumeric) => {
+                    SortKey::Relevance
+                }
+                _ => SortKey::Title,
+            };
+            Some(TrackOrder {
+                key,
+                descending: key == SortKey::Added,
+            })
+        })
+    }
 }
 
 #[derive(Default)]
@@ -180,6 +215,11 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Remember(id, order) => {
+                            if let Err(error) = library.save_playlist_order(id, order) {
+                                send(Reply::Warning(error.to_string()));
+                            }
+                        }
                         Request::Rate(id, rating) => match library.set_rating(id, rating) {
                             Ok(()) => send(Reply::Rated(id, rating)),
                             Err(error) => send(Reply::Warning(error.to_string())),
@@ -267,6 +307,16 @@ impl Catalog {
         }
     }
 
+    pub fn sort(&mut self, order: Option<TrackOrder>) {
+        match self.view.source {
+            Collection::Playlist(id) => self.send(Request::Remember(Some(id), order)),
+            Collection::Favorites => self.send(Request::Remember(None, order)),
+            _ => {}
+        }
+        self.view.order = order;
+        self.refresh(Duration::ZERO);
+    }
+
     pub fn rate(&mut self, id: i64, rating: Option<u8>) {
         self.send(Request::Rate(id, rating));
     }
@@ -348,7 +398,11 @@ impl Catalog {
         }
     }
 
-    fn restore(&mut self, view: View) {
+    fn restore(&mut self, mut view: View) {
+        // Ao voltar pelo histórico, recarregar a preferência mais recente da playlist.
+        if matches!(view.source, Collection::Playlist(_) | Collection::Favorites) {
+            view.order = None;
+        }
         self.refresh(Duration::ZERO);
         self.view = view;
         self.tree = Tree::default();
@@ -378,6 +432,20 @@ impl Catalog {
         self.detail_id = Some(id);
         self.detail = None;
         self.send(Request::Detail { id, played });
+        if played
+            && self
+                .view
+                .order
+                .is_some_and(|o| matches!(o.key, SortKey::Plays | SortKey::LastPlayed))
+        {
+            self.refresh_in_place();
+        }
+    }
+
+    fn refresh_in_place(&mut self) {
+        let scroll = self.view.scroll;
+        self.refresh(Duration::ZERO);
+        self.view.scroll = scroll;
     }
 
     fn send(&mut self, request: Request) {
@@ -397,7 +465,7 @@ impl Catalog {
             self.send(Request::Page {
                 query: self.view.query.clone(),
                 directory: self.view.directory.clone(),
-                source: self.view.source.clone(),
+                source: self.view.ordered_source(),
                 offset,
                 count: Some(self.count()),
             });
@@ -418,6 +486,9 @@ impl Catalog {
                     {
                         detail.rating = rating;
                     }
+                    if self.view.order.is_some_and(|o| o.key == SortKey::Rating) {
+                        self.refresh_in_place();
+                    }
                 }
                 Reply::Playlist(result) => {
                     if !self.lists.dialog
@@ -431,9 +502,7 @@ impl Catalog {
                             Collection::Playlist(_) | Collection::Favorites
                         ) || matches!(self.view.directory, Some(Directory::Playlists))
                         {
-                            let scroll = self.view.scroll;
-                            self.refresh(Duration::ZERO);
-                            self.view.scroll = scroll;
+                            self.refresh_in_place();
                         }
                         self.picker(false, None);
                         ctx.request_repaint();
@@ -455,6 +524,10 @@ impl Catalog {
                                 if let Some((info, _)) = &page.header {
                                     self.view.title = info.name.clone();
                                 }
+                                if self.view.order != page.order {
+                                    self.view.selected = None;
+                                }
+                                self.view.order = page.order;
                                 self.page = page;
                             }
                             Err(err) => self.error = Some(err.to_string()),
@@ -488,7 +561,7 @@ impl Catalog {
                 self.send(Request::Page {
                     query: self.view.query.clone(),
                     directory: self.view.directory.clone(),
-                    source: self.view.source.clone(),
+                    source: self.view.ordered_source(),
                     offset: 0,
                     count: None,
                 });

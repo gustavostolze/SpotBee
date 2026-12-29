@@ -390,6 +390,73 @@ mod tests {
     }
 
     #[test]
+    fn ordenacao_preserva_a_identidade_da_segunda_duplicata_na_fila() {
+        use crate::{Collection, SortKey, TrackOrder, db::browse};
+        let db = catalog(3);
+        let conn = db.conn();
+        let id = library_repo::create_playlist(conn, "Teste", None).unwrap();
+        for track in [1, 3, 2, 3] {
+            library_repo::append_checked(conn, id, track, true).unwrap();
+        }
+        let list = Collection::Playlist(id);
+        let source = list.ordered(Some(TrackOrder {
+            key: SortKey::Title,
+            descending: true,
+        }));
+        let (_, custom) = browse::page(conn, &list, "", 4, 0).unwrap();
+        let queue = ActiveQueue::capture(db, &source, Some(""), 1, 3).unwrap();
+        assert_eq!(
+            queue.current().unwrap().occurrence_id,
+            custom[3].occurrence_id
+        );
+        assert_eq!(
+            queue
+                .page(0)
+                .unwrap()
+                .iter()
+                .map(|row| row.track.id)
+                .collect::<Vec<_>>(),
+            [3, 3, 2, 1]
+        );
+    }
+
+    #[test]
+    fn fila_congela_busca_ordenada_antes_da_paginacao() {
+        use crate::{Collection, SortKey, TrackOrder, db::browse};
+        let db = catalog(600);
+        db.conn()
+            .execute_batch(
+                "UPDATE tracks SET rating=CASE WHEN id=258 THEN 100 ELSE 0 END;
+            INSERT INTO tracks_fts(rowid,title) SELECT id,title FROM tracks WHERE id<=520;",
+            )
+            .unwrap();
+        let sorted = |key| {
+            Collection::Tracks.ordered(Some(TrackOrder {
+                key,
+                descending: true,
+            }))
+        };
+        let (count, rows) =
+            browse::page(db.conn(), &sorted(SortKey::Rating), "pista", 2, 0).unwrap();
+        assert_eq!(count, 520);
+        assert_eq!(rows[0].track.id, 258);
+        let source = sorted(SortKey::Title);
+        let (_, rows) = browse::page(db.conn(), &source, "pista", 2, 256).unwrap();
+        assert_eq!(rows[0].track.id, 264);
+        let queue = ActiveQueue::capture(db, &source, Some("pista"), 256, 264).unwrap();
+        let conn = queue.db.conn();
+        assert_eq!(
+            browse::page(conn, &sorted(SortKey::Relevance), "pista", 1, 0)
+                .unwrap()
+                .0,
+            520
+        );
+        assert_eq!(browse::page(conn, &source, ".", 1, 0).unwrap().0, 600);
+        assert_eq!(queue.page(256).unwrap()[1].track.id, 263);
+        assert_eq!(queue.page(519).unwrap().len(), 1);
+    }
+
+    #[test]
     fn busca_captura_ordem_exibida_e_recusa_ancora_obsoleta() {
         assert!(ActiveQueue::prepare(catalog(5), Some(""), 1, 4).is_err());
         let db = catalog(5);
