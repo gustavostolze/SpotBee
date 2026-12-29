@@ -145,6 +145,8 @@ pub struct View {
     pub directory: Option<Directory>,
     pub source: Collection,
     pub query: String,
+    pub selection: spotibee_core::Selection,
+    pub anchor: Option<usize>,
     pub selected: Option<(usize, spotibee_core::TrackSummary)>,
     pub scroll: f32,
 }
@@ -326,6 +328,49 @@ impl Catalog {
         self.send(Request::Home(task));
     }
 
+    pub fn clear_selection(&mut self) {
+        self.view.selection = Default::default();
+        self.view.anchor = None;
+        self.view.selected = None;
+        self.last_click = None;
+    }
+
+    pub fn select(
+        &mut self,
+        index: usize,
+        track: spotibee_core::TrackSummary,
+        modifiers: egui::Modifiers,
+    ) {
+        let count = self.count();
+        if modifiers.shift {
+            let anchor = *self.view.anchor.get_or_insert(index);
+            self.view.selection =
+                spotibee_core::Selection::new(count, anchor.min(index)..anchor.max(index) + 1);
+        } else if modifiers.ctrl {
+            if self.view.selection.count() == 0 {
+                self.view.selection = spotibee_core::Selection::new(count, 0..0);
+            }
+            self.view.selection.toggle(index);
+            self.view.anchor = Some(index);
+        } else {
+            self.view.selection = spotibee_core::Selection::new(count, index..index + 1);
+            self.view.anchor = Some(index);
+        }
+        self.view.selected = self
+            .view
+            .selection
+            .contains(index)
+            .then_some((index, track));
+    }
+
+    pub fn batch(&self) -> Box<spotibee_core::Batch> {
+        Box::new(spotibee_core::Batch {
+            source: self.view.ordered_source(),
+            query: self.view.query.clone(),
+            selection: self.view.selection.clone(),
+        })
+    }
+
     pub fn sort(&mut self, order: Option<TrackOrder>) {
         match self.view.source {
             Collection::Playlist(id) => self.send(Request::Remember(Some(id), order)),
@@ -441,8 +486,7 @@ impl Catalog {
         self.view.scroll = 0.;
         self.revision += 1;
         self.refresh_at = Some(Instant::now() + delay);
-        self.view.selected = None;
-        self.last_click = None;
+        self.clear_selection();
         self.reset_scroll = true;
         self.page = Page::default();
         self.first = None;
@@ -528,14 +572,21 @@ impl Catalog {
                     {
                         self.warning = Some(error.to_string());
                     }
+                    let applied = matches!(result, Ok(Update::Applied));
+                    if applied && let Some(id) = self.detail_id {
+                        self.show_detail(id, false);
+                    }
                     if self.lists.apply(result) {
-                        if matches!(
-                            self.view.source,
-                            Collection::Playlist(_) | Collection::Favorites
-                        ) || matches!(
-                            self.view.directory,
-                            Some(Directory::Playlists | Directory::RecentPlaylists)
-                        ) {
+                        if applied
+                            || matches!(
+                                self.view.source,
+                                Collection::Playlist(_) | Collection::Favorites
+                            )
+                            || matches!(
+                                self.view.directory,
+                                Some(Directory::Playlists | Directory::RecentPlaylists)
+                            )
+                        {
                             self.refresh_in_place();
                         }
                         self.home_task(crate::home::Task::Load);
@@ -559,8 +610,11 @@ impl Catalog {
                                 if let Some((info, _)) = &page.header {
                                     self.view.title = info.name.clone();
                                 }
-                                if self.view.order != page.order {
-                                    self.view.selected = None;
+                                if self.view.order != page.order
+                                    || (self.view.selection.count() > 0
+                                        && self.view.selection.total() != page.count)
+                                {
+                                    self.clear_selection();
                                 }
                                 self.view.order = page.order;
                                 self.page = page;
@@ -682,6 +736,8 @@ mod tests {
             })))
             .unwrap();
         catalog.poll(&ctx);
+        let track = catalog.first().unwrap().clone();
+        catalog.select(0, track.clone(), egui::Modifiers::NONE);
         catalog.visible(95000..95011);
         output
             .send(Reply::Page(Ok(Page {
@@ -692,9 +748,14 @@ mod tests {
             })))
             .unwrap();
         catalog.poll(&ctx);
+        catalog.select(95000, track.clone(), egui::Modifiers::SHIFT);
+        assert_eq!(catalog.view.selection.count(), 95001);
+        catalog.select(95000, track, egui::Modifiers::CTRL);
+        assert_eq!(catalog.view.selection.count(), 95000);
         assert!(catalog.row(0).is_none());
         assert_eq!(catalog.first().unwrap().id, 77);
         catalog.refresh(Duration::ZERO);
+        assert_eq!(catalog.view.selection.count(), 0);
         assert!(catalog.first().is_none());
     }
 

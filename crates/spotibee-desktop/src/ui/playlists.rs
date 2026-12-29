@@ -1,6 +1,8 @@
 use super::*;
 use crate::playlists::{Lists, Task};
 
+use spotibee_core::{BatchAction, Destination, Duplicates};
+
 fn pagination(ui: &mut Ui, lists: &Lists) -> Option<usize> {
     let mut offset = None;
     if lists.total > 32 {
@@ -171,7 +173,7 @@ impl App {
             ui.set_width(330.);
             ui.heading(if lists.editing.is_some() {
                 "Editar playlist"
-            } else if lists.track.is_some() {
+            } else if lists.track.is_some() || lists.batch.is_some() {
                 "Adicionar à playlist"
             } else {
                 "Nova playlist"
@@ -216,6 +218,27 @@ impl App {
                 }
                 return;
             }
+            if let (Some(batch), Some(destination)) = (&lists.batch, &lists.destination) {
+                ui.label(format!(
+                    "{} ocorrências. Como tratar as repetições?",
+                    batch.selection.count()
+                ));
+                for (name, policy) in [
+                    ("Somente novas", Duplicates::OnlyNew),
+                    ("Adicionar todas", Duplicates::All),
+                ] {
+                    if ui.add_enabled(!lists.busy, Button::new(name)).clicked() {
+                        task = Some(Task::Apply(
+                            batch.clone(),
+                            BatchAction::Append(destination.clone(), policy),
+                        ));
+                    }
+                }
+                if ui.button("Cancelar").clicked() {
+                    ui.close();
+                }
+                return;
+            }
             ui.add_enabled_ui(!lists.busy || lists.confirm.is_none(), |ui| {
                 if let Some((id, track)) = lists.confirm {
                     ui.label("A faixa já está nesta playlist. Adicionar outra vez?");
@@ -224,8 +247,15 @@ impl App {
                     }
                     return;
                 }
-                if let Some(track) = lists.track {
+                if let Some(batch) = &lists.batch {
                     if ui
+                        .add_enabled(!lists.busy, Button::new("Incluir nas Favoritas"))
+                        .clicked()
+                    {
+                        task = Some(Task::Apply(batch.clone(), BatchAction::Favorite));
+                    }
+                } else if let Some(track) = lists.track
+                    && ui
                         .add_enabled(
                             !lists.busy,
                             Button::new(if lists.favorite {
@@ -235,9 +265,10 @@ impl App {
                             }),
                         )
                         .clicked()
-                    {
-                        task = Some(Task::Favorite(track, !lists.favorite));
-                    }
+                {
+                    task = Some(Task::Favorite(track, !lists.favorite));
+                }
+                if lists.track.is_some() || lists.batch.is_some() {
                     if ui
                         .add(
                             TextEdit::singleline(&mut lists.query)
@@ -254,7 +285,11 @@ impl App {
                                 .add_enabled(!lists.busy, Button::new(&entry.name).truncate())
                                 .clicked()
                             {
-                                task = Some(Task::Append(entry.id, track, false));
+                                if let Some(track) = lists.track {
+                                    task = Some(Task::Append(entry.id, track, false));
+                                } else {
+                                    lists.destination = Some(Destination::Existing(entry.id));
+                                }
                             }
                         }
                     });
@@ -275,6 +310,10 @@ impl App {
                     )
                     .clicked()
                 {
+                    if lists.batch.is_some() {
+                        lists.destination = Some(Destination::New(lists.name.clone()));
+                        return;
+                    }
                     task = Some(if lists.folder {
                         Task::Folder(
                             lists.name.clone(),

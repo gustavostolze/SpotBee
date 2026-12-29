@@ -78,6 +78,11 @@ impl Keyboard {
             return None;
         }
         ctx.input_mut(|i| {
+            for key in [Key::ArrowDown, Key::ArrowUp] {
+                if i.consume_key(Modifiers::SHIFT, key) {
+                    return Some(key);
+                }
+            }
             [Key::Enter, Key::ArrowDown, Key::ArrowUp]
                 .into_iter()
                 .find(|&key| {

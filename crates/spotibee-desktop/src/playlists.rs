@@ -1,6 +1,10 @@
 use spotibee_core::{Directory, Entry, LibraryService, Result};
 
+use spotibee_core::{Batch, BatchAction, Destination, TrackSummary};
+
 pub enum Task {
+    Apply(Box<Batch>, BatchAction),
+    Enqueue(Box<Batch>, bool),
     Edit(i64, String, String, spotibee_core::CoverEdit),
     ChooseCover(i64),
     Folder(String, spotibee_core::Collection, String),
@@ -13,6 +17,8 @@ pub enum Task {
 }
 
 pub enum Update {
+    Queue(Box<(Batch, TrackSummary, bool)>),
+    Applied,
     Chosen(i64, Option<Vec<u8>>),
     Page {
         query: String,
@@ -29,6 +35,26 @@ pub enum Update {
 impl Task {
     pub fn run(self, library: &LibraryService) -> Result<Update> {
         match self {
+            Self::Apply(batch, action) => {
+                library.apply_batch(&batch, action)?;
+                return Ok(Update::Applied);
+            }
+            Self::Enqueue(batch, next) => {
+                let index = batch.selection.first().ok_or_else(|| {
+                    spotibee_core::SpotibeeError::InvalidInput("Seleção vazia".into())
+                })?;
+                let rows = if batch.source == spotibee_core::Collection::Tracks {
+                    library.track_page(&batch.query, 1, index)?
+                } else {
+                    library
+                        .collection_page(&batch.source, &batch.query, 1, index)?
+                        .1
+                };
+                let first = rows.into_iter().next().ok_or_else(|| {
+                    spotibee_core::SpotibeeError::NotFound("Seleção alterada".into())
+                })?;
+                return Ok(Update::Queue(Box::new((*batch, first.track, next))));
+            }
             Self::Edit(id, name, description, cover) => {
                 library.edit_playlist(id, &name, &description, &cover)?
             }
@@ -84,6 +110,9 @@ impl Task {
 
 #[derive(Default)]
 pub struct Lists {
+    pub batch: Option<Box<Batch>>,
+    pub destination: Option<Destination>,
+    pub queued: Option<Box<(Batch, TrackSummary, bool)>>,
     pub editing: Option<i64>,
     pub description: String,
     pub cover: spotibee_core::CoverEdit,
@@ -104,6 +133,11 @@ pub struct Lists {
 impl Lists {
     pub fn apply(&mut self, result: Result<Update>) -> bool {
         match result {
+            Ok(Update::Applied) => return true,
+            Ok(Update::Queue(queue)) => {
+                self.queued = Some(queue);
+                self.busy = false;
+            }
             Ok(Update::Chosen(id, bytes)) => {
                 if self.editing == Some(id) {
                     if let Some(bytes) = bytes {

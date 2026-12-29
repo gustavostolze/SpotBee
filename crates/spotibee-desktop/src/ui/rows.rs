@@ -65,36 +65,42 @@ pub(super) fn rating(ui: &Ui, id: Id, area: Rect, value: Option<u8>) -> Option<A
 pub(super) fn menu(response: &Response, track: bool, removable: bool) -> Option<Action> {
     let mut action = None;
     response.container_context_menu(|ui| {
-        for (label, choice) in [
-            ("Reproduzir agora", Action::Play),
-            ("Tocar a seguir", Action::Enqueue(true)),
-            ("Adicionar ao fim da fila", Action::Enqueue(false)),
-            (
-                if track {
-                    "Adicionar à playlist ou Favoritas"
-                } else {
-                    "Criar playlist da pasta"
-                },
-                Action::Playlist,
-            ),
-            ("Remover desta coleção", Action::Remove),
-        ] {
-            if !removable && choice == Action::Remove {
-                continue;
-            }
-            if ui.button(label).clicked() {
-                action = Some(choice);
-                ui.close();
-            }
-        }
-        if track {
-            ui.menu_button("Avaliar", |ui| {
-                if let Some(choice) = choices(ui) {
-                    action = Some(choice);
-                }
-            });
-        }
+        action = options(ui, track, removable, false);
     });
+    action
+}
+
+pub(super) fn options(ui: &mut Ui, track: bool, removable: bool, group: bool) -> Option<Action> {
+    let mut action = None;
+    for (label, choice) in [
+        ("Reproduzir agora", Action::Play),
+        ("Tocar a seguir", Action::Enqueue(true)),
+        ("Adicionar ao fim da fila", Action::Enqueue(false)),
+        (
+            if track {
+                "Adicionar à playlist ou Favoritas"
+            } else {
+                "Criar playlist da pasta"
+            },
+            Action::Playlist,
+        ),
+        ("Remover desta coleção", Action::Remove),
+    ] {
+        if (!removable && choice == Action::Remove) || (group && choice == Action::Play) {
+            continue;
+        }
+        if ui.button(label).clicked() {
+            action = Some(choice);
+            ui.close();
+        }
+    }
+    if track {
+        ui.menu_button("Avaliar", |ui| {
+            if let Some(choice) = choices(ui) {
+                action = Some(choice);
+            }
+        });
+    }
     action
 }
 

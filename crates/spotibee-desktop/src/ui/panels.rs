@@ -175,7 +175,10 @@ impl Panels {
         self.switch(w);
         let ctx = ui.ctx();
         if !shortcuts::overlay_open(ctx) && !ctx.text_edit_focused() {
-            let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+            let escape = ((self.left.open && !self.left.pinned)
+                || (self.right.open && !self.right.pinned))
+                && !ctx.egui_is_using_pointer()
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             let click = ctx
                 .input(|i| {
                     i.pointer

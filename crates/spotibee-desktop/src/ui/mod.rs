@@ -293,6 +293,24 @@ impl App {
         }
     }
 
+    fn batch_action(&mut self, action: rows::Action) {
+        use crate::playlists::Task;
+        use spotibee_core::BatchAction;
+        let batch = self.catalog.batch();
+        let task = match action {
+            rows::Action::Playlist => {
+                self.catalog.picker(true, None);
+                self.catalog.lists.batch = Some(batch);
+                return;
+            }
+            rows::Action::Rate(v) => Task::Apply(batch, BatchAction::Rate(v)),
+            rows::Action::Remove => Task::Apply(batch, BatchAction::Remove),
+            rows::Action::Enqueue(next) => Task::Enqueue(batch, next),
+            _ => return,
+        };
+        self.catalog.playlist(task);
+    }
+
     fn library(&mut self, ui: &mut Ui, left: f32, w: f32, h: f32, key: Option<Key>) {
         let x = left + 24.;
         let width = w - left - 48.;
@@ -449,7 +467,22 @@ impl App {
         }
         self.pin_collection(ui, x, width);
         let count = self.catalog.count();
+        if can_search
+            && !ui.ctx().text_edit_focused()
+            && !response.lost_focus()
+            && !ui.ctx().egui_is_using_pointer()
+        {
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
+                self.catalog.clear_selection();
+                self.catalog.view.selection = spotibee_core::Selection::new(count, 0..count);
+                self.catalog.view.anchor = Some(0);
+            } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.catalog.clear_selection();
+            }
+        }
+        let total_selected = self.catalog.view.selection.count();
         let count_text = match count {
+            _ if total_selected > 0 => format!("{total_selected} de {count}"),
             0 if self.catalog.loading() => "Consultando…".to_owned(),
             1 => "1 faixa".to_owned(),
             n if n >= 1000 => format!("{}.{:03} faixas", n / 1000, n % 1000),
@@ -460,8 +493,27 @@ impl App {
             Align2::RIGHT_CENTER,
             count_text,
             FontId::proportional(14.),
-            MUTED,
+            if total_selected > 0 { GOLD } else { MUTED },
         );
+        if total_selected > 0 {
+            let button = hit(
+                ui,
+                rect(x + width - 107., 93., 107., 22.),
+                "Ações da seleção",
+            )
+            .on_hover_text("Ações da seleção");
+            let removable = matches!(
+                self.catalog.view.source,
+                spotibee_core::Collection::Playlist(_) | spotibee_core::Collection::Favorites
+            );
+            focus_outline(ui, &button, button.rect);
+            if let Some(action) = Popup::menu(&button)
+                .show(|ui| rows::options(ui, true, removable, true))
+                .and_then(|r| r.inner)
+            {
+                self.batch_action(action);
+            }
+        }
         let view = &self.catalog.view;
         let screen = columns::screen(&view.source, view.global || searching && !view.local);
         let dated = matches!(
@@ -533,7 +585,8 @@ impl App {
                     }
                 });
                 if let Some(row) = self.catalog.row(index) {
-                    self.catalog.view.selected = Some((index, row.track.clone()));
+                    self.catalog
+                        .select(index, row.track.clone(), ui.input(|i| i.modifiers));
                     reveal = Some(index);
                 } else {
                     scroll = scroll.vertical_scroll_offset(index as f32 * height);
@@ -553,12 +606,13 @@ impl App {
                     label(ui, x, area.center().y, "…", 14., MUTED);
                     continue;
                 };
-                let selected = self
-                    .catalog
-                    .view
-                    .selected
-                    .as_ref()
-                    .is_some_and(|(i, t)| *i == index && t.id == item.track.id);
+                let selected = self.catalog.view.selection.contains(index)
+                    || self
+                        .catalog
+                        .view
+                        .selected
+                        .as_ref()
+                        .is_some_and(|(i, t)| *i == index && t.id == item.track.id);
                 let active = self
                     .player
                     .snapshot
@@ -610,16 +664,40 @@ impl App {
                     );
                     cell(ui, x, x + 43., y + 13., &text, 9., MUTED);
                 }
+                if !selected
+                    && ui.rect_contains_pointer(area)
+                    && ui.input(|i| i.pointer.secondary_clicked())
+                {
+                    self.catalog
+                        .select(index, item.track.clone(), Modifiers::NONE);
+                    ui.ctx().request_repaint();
+                    continue;
+                }
+                if selected
+                    && total_selected > 1
+                    && matches!(
+                        action,
+                        rows::Action::Enqueue(_)
+                            | rows::Action::Remove
+                            | rows::Action::Rate(_)
+                            | rows::Action::Playlist
+                    )
+                {
+                    self.batch_action(action);
+                    break;
+                }
                 match action {
                     rows::Action::Select(id, double) => {
-                        let play = double && self.catalog.last_click == Some(id);
+                        let modifiers = ui.input(|i| i.modifiers);
+                        let play =
+                            !modifiers.any() && double && self.catalog.last_click == Some(id);
                         let track = item.track.clone();
                         if play {
                             self.player
                                 .play(&self.config, &self.catalog, index, track.clone());
                         }
-                        self.catalog.view.selected = Some((index, track));
-                        self.catalog.last_click = (!play).then_some(id);
+                        self.catalog.select(index, track, modifiers);
+                        self.catalog.last_click = (!play && !modifiers.any()).then_some(id);
                         ui.ctx().request_repaint();
                     }
                     rows::Action::Play => {

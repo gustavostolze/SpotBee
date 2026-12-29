@@ -1,3 +1,4 @@
+pub(crate) mod batch;
 mod home;
 
 use std::cell::RefCell;
@@ -22,11 +23,21 @@ pub struct LibraryService {
     artwork_cache_dir: PathBuf,
 }
 
+fn validate_rating(rating: Option<u8>) -> Result<()> {
+    if rating.is_some_and(|value| value > 100 || value % 10 != 0) {
+        return Err(SpotibeeError::InvalidInput(
+            "Use uma nota de 0 a 5 em passos de meia estrela".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl LibraryService {
     /// Abre a biblioteca com base na configuração fornecida, criando diretórios e aplicando migrações.
     pub fn open(config: &AppConfig) -> Result<Self> {
         config.ensure_dirs()?;
         let db = Database::open(config.db_path())?;
+        db.conn().execute_batch("PRAGMA temp_store=FILE;")?;
         Ok(Self {
             db,
             ranking: RefCell::default(),
@@ -313,11 +324,7 @@ impl LibraryService {
 
     /// Uma meia estrela vale 10. Zero é uma nota válida e None remove a avaliação.
     pub fn set_rating(&self, id: i64, rating: Option<u8>) -> Result<()> {
-        if rating.is_some_and(|value| value > 100 || value % 10 != 0) {
-            return Err(SpotibeeError::InvalidInput(
-                "Use uma nota de 0 a 5 em passos de meia estrela".into(),
-            ));
-        }
+        validate_rating(rating)?;
         if self.db.conn().execute(
             "UPDATE tracks SET rating=?2, updated_at=?3 WHERE id=?1",
             rusqlite::params![id, rating, crate::db::unix_timestamp_secs()],

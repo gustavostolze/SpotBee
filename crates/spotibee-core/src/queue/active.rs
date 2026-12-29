@@ -30,15 +30,24 @@ impl ActiveQueue {
         index: usize,
         expected: i64,
     ) -> Result<Self> {
+        Self::capture_selection(db, source, query, index, expected, None)
+    }
+
+    pub fn capture_selection(
+        db: Database,
+        source: &crate::Collection,
+        query: Option<&str>,
+        index: usize,
+        expected: i64,
+        selection: Option<&crate::Selection>,
+    ) -> Result<Self> {
         Self::initialize(&db)?;
         let conn = db.conn();
         let len = if let Some(query) = query {
-            if matches!(source, crate::Collection::Tracks) {
-                let (_, _, insert, value) = library_repo::catalog_sql(query);
-                conn.execute(insert, [value])?
-            } else {
-                crate::db::browse::capture(conn, source, query)?
-            }
+            let tx = conn.unchecked_transaction()?;
+            let n = crate::service::batch::capture(&tx, source, query, selection)?;
+            tx.commit()?;
+            n
         } else {
             conn.execute(
                 "INSERT INTO active(position,track_id) VALUES(0,?1)",
@@ -299,13 +308,14 @@ impl ActiveQueue {
         &mut self,
         source: &crate::Collection,
         filter: &str,
+        selection: Option<&crate::Selection>,
         next: bool,
     ) -> Result<PlaybackQueue> {
         let position = self.insertion_position(next)?;
         let tx = self.db.conn_mut().transaction()?;
         // Reserva a faixa de posições positivas para a projeção ordenada.
         tx.execute("UPDATE active SET position=-position-1", [])?;
-        let n = crate::db::browse::capture(&tx, source, filter)?;
+        let n = crate::service::batch::capture(&tx, source, filter, selection)?;
         if n == 0 {
             return Err(SpotibeeError::Queue("Coleção vazia".into()));
         }
@@ -454,6 +464,25 @@ mod tests {
     }
 
     #[test]
+    fn lote_entre_paginas_na_fila_preserva_ordem_e_atual() {
+        let mut selected = crate::Selection::new(400, 254..258);
+        selected.toggle(255);
+        selected.toggle(2);
+        let mut q = ActiveQueue::prepare(catalog(400), Some(""), 0, 1).unwrap();
+        q.insert_collection(&crate::Collection::Tracks, "", Some(&selected), true)
+            .unwrap();
+        assert_eq!(
+            q.page(0)
+                .unwrap()
+                .iter()
+                .take(6)
+                .map(|r| r.track.id)
+                .collect::<Vec<_>>(),
+            [1, 3, 255, 257, 258, 2]
+        );
+    }
+
+    #[test]
     fn cem_mil_ocorrencias_mantem_ordem_apos_renomear_e_remover() {
         let db = catalog(100_000);
         let start = std::time::Instant::now();
@@ -559,8 +588,13 @@ mod tests {
         q.db.conn()
             .execute("UPDATE tracks SET path='/m/'||path", [])
             .unwrap();
-        q.insert_collection(&crate::Collection::Folder(1, "/m/".into(), true), "", true)
-            .unwrap();
+        q.insert_collection(
+            &crate::Collection::Folder(1, "/m/".into(), true),
+            "",
+            None,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             q.page(0)
                 .unwrap()

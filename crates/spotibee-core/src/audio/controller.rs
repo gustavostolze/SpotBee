@@ -57,7 +57,12 @@ enum Step {
 type ReaderJob = Box<dyn FnOnce() + Send>;
 
 enum Edit {
-    Collection(crate::Collection, String, bool),
+    Collection(
+        crate::Collection,
+        String,
+        Option<Box<crate::Selection>>,
+        bool,
+    ),
     Insert(i64, bool),
     Shuffle(Option<i64>),
     Move(i64, i64, bool),
@@ -288,7 +293,14 @@ impl PlayerController {
         index: usize,
         total: usize,
     ) -> Result<()> {
-        self.start_catalog(config, Some((source, query)), track, index, total, false)
+        self.start_catalog(
+            config,
+            Some((source, query, None)),
+            track,
+            index,
+            total,
+            false,
+        )
     }
 
     pub fn stage_track(&self, config: AppConfig, track: TrackSummary) -> Result<()> {
@@ -305,16 +317,50 @@ impl PlayerController {
         next: bool,
     ) -> Result<()> {
         if self.snapshot().queue_len == 0 {
-            self.start_catalog(config, Some((source, query)), first, 0, total, true)
+            self.start_catalog(config, Some((source, query, None)), first, 0, total, true)
         } else {
-            self.send(PlayerCommand::Edit(Edit::Collection(source, query, next)))
+            self.send(PlayerCommand::Edit(Edit::Collection(
+                source, query, None, next,
+            )))
+        }
+    }
+
+    pub fn enqueue_batch(
+        &self,
+        config: AppConfig,
+        batch: crate::Batch,
+        first: TrackSummary,
+        next: bool,
+    ) -> Result<()> {
+        let crate::Batch {
+            source,
+            query,
+            selection,
+        } = batch;
+        let total = selection.count();
+        if self.snapshot().queue_len == 0 {
+            self.start_catalog(
+                config,
+                Some((source, query, Some(selection))),
+                first,
+                0,
+                total,
+                true,
+            )
+        } else {
+            self.send(PlayerCommand::Edit(Edit::Collection(
+                source,
+                query,
+                Some(Box::new(selection)),
+                next,
+            )))
         }
     }
 
     fn start_catalog(
         &self,
         config: AppConfig,
-        query: Option<(crate::Collection, String)>,
+        query: Option<(crate::Collection, String, Option<crate::Selection>)>,
         track: TrackSummary,
         index: usize,
         total: usize,
@@ -326,9 +372,14 @@ impl PlayerController {
         let expected = track.id;
         self.read_queue(Box::new(move || {
             let mut source = Database::open(config.db_path()).and_then(|db| match query {
-                Some((source, query)) => {
-                    ActiveQueue::capture(db, &source, Some(&query), index, expected)
-                }
+                Some((source, query, selection)) => ActiveQueue::capture_selection(
+                    db,
+                    &source,
+                    Some(&query),
+                    index,
+                    expected,
+                    selection.as_ref(),
+                ),
                 None => ActiveQueue::capture(db, &crate::Collection::Tracks, None, index, expected),
             });
             if shuffle
@@ -391,8 +442,8 @@ impl PlayerController {
                         .map_err(|e| SpotibeeError::Queue(e.to_string()))
                         .and_then(|q| match edit {
                             Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
-                            Edit::Collection(source, query, next) => q
-                                .insert_collection(&source, &query, next)
+                            Edit::Collection(source, query, selection, next) => q
+                                .insert_collection(&source, &query, selection.as_deref(), next)
                                 .map(|q| (q, false)),
                             Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
                             Edit::Move(id, target, after) => {

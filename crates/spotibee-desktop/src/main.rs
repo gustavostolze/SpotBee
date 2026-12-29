@@ -104,6 +104,15 @@ impl eframe::App for App {
         }
         self.import.handle_close(ui.ctx());
         self.catalog.poll(ui.ctx());
+        if let Some(queue) = self.catalog.lists.queued.take() {
+            let (batch, first, next) = *queue;
+            self.player.command(self.player.controller.enqueue_batch(
+                self.config.clone(),
+                batch,
+                first,
+                next,
+            ));
+        }
         if let Some((source, track, index, total)) = self.catalog.start.take() {
             self.player
                 .start_card(&self.config, source, track, index, total);
