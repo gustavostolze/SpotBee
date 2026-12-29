@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
 use spotibee_core::{
@@ -9,6 +9,7 @@ use spotibee_core::{
 use crate::catalog::Catalog;
 
 pub struct Player {
+    last_save: Instant,
     pub queue: QueuePage,
     pub controller: PlayerController,
     pub snapshot: PlaybackSnapshot,
@@ -25,10 +26,12 @@ pub struct QueuePage {
 }
 
 impl Player {
-    pub fn new(ctx: Context) -> Result<Self> {
+    pub fn new(ctx: Context, config: AppConfig) -> Result<Self> {
         let controller =
             PlayerController::with_command_listener(0.7, move || ctx.request_repaint())?;
+        controller.restore_desktop(config)?;
         Ok(Self {
+            last_save: Instant::now(),
             queue: QueuePage::default(),
             snapshot: controller.snapshot(),
             controller,
@@ -60,6 +63,7 @@ impl Player {
     }
 
     pub fn poll(&mut self, ctx: &Context, catalog: &mut Catalog) {
+        let mut save = false;
         loop {
             match self.controller.try_recv_event() {
                 Ok(Some(PlayerEvent::TrackChanged { track, .. })) => {
@@ -68,10 +72,17 @@ impl Player {
                         ..Default::default()
                     };
                     self.seek_preview = None;
+                    save = true;
                     catalog.show_detail(track.id, true);
                 }
-                Ok(Some(PlayerEvent::StateChanged(_) | PlayerEvent::PlaybackEnded)) => {}
-                Ok(Some(PlayerEvent::QueueChanged)) => self.queue = QueuePage::default(),
+                Ok(Some(PlayerEvent::StateChanged(_) | PlayerEvent::PlaybackEnded)) => save = true,
+                Ok(Some(PlayerEvent::QueueChanged)) => {
+                    save = true;
+                    self.queue = QueuePage {
+                        reveal: true,
+                        ..Default::default()
+                    };
+                }
                 Ok(Some(PlayerEvent::QueuePage { offset, items })) => {
                     self.queue.offset = offset;
                     self.queue.items = items;
@@ -87,7 +98,27 @@ impl Player {
                 }
             }
         }
-        self.snapshot = self.controller.snapshot();
+        let next = self.controller.snapshot();
+        if self.snapshot.current_track.is_none()
+            && next.status == PlaybackStatus::Paused
+            && let Some(track) = &next.current_track
+        {
+            catalog.show_detail(track.id, false);
+        }
+        if save
+            || next.repeat_mode != self.snapshot.repeat_mode
+            || next.volume != self.snapshot.volume
+            || (next.status == PlaybackStatus::Playing
+                && self.last_save.elapsed() >= Duration::from_secs(10))
+            || (next.status == PlaybackStatus::Paused
+                && next.position_ms != self.snapshot.position_ms)
+        {
+            self.last_save = Instant::now();
+            if let Err(err) = self.controller.save_desktop() {
+                self.error = Some(err.to_string());
+            }
+        }
+        self.snapshot = next;
         if let Some(track) = &self.snapshot.current_track
             && catalog.detail.as_ref().is_some_and(|d| d.id != track.id)
         {

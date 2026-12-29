@@ -38,6 +38,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 7,
         sql: include_str!("../../migrations/0007_playlist_views.sql"),
     },
+    Migration {
+        version: 8,
+        sql: include_str!("../../migrations/0008_desktop_session.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

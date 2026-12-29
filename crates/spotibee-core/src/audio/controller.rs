@@ -12,12 +12,15 @@ use crate::audio::resampler::PcmConverter;
 use crate::error::{Result, SpotibeeError};
 use crate::model::{PlaybackSnapshot, PlaybackStatus, PlayerEvent, RepeatMode, TrackSummary};
 use crate::queue::{PlaybackQueue, active::ActiveQueue};
-use crate::{AppConfig, Occurrence, db::Database};
+use crate::{AppConfig, Occurrence, PlaybackState, db::Database};
 
 const RING_WAIT_MS: u64 = 5;
 
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
+    RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState)>),
+    SaveDesktop(Option<Sender<Result<()>>>),
+    SessionError(String),
     LoadQueue {
         queue: PlaybackQueue,
         navigation: Option<Navigation>,
@@ -62,6 +65,7 @@ enum Edit {
 }
 
 enum QueueRequest {
+    Save(PlaybackState, Option<i64>, Option<Sender<Result<()>>>),
     Played(i64),
     Edit(Arc<()>, Edit),
     Resolve(Step, RepeatMode, Arc<()>),
@@ -235,7 +239,10 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
-                    QueueRequest::Played(_) | QueueRequest::Page(..) | QueueRequest::Edit(..) => {
+                    QueueRequest::Save(..)
+                    | QueueRequest::Played(_)
+                    | QueueRequest::Page(..)
+                    | QueueRequest::Edit(..) => {
                         continue;
                     }
                     QueueRequest::Restore(index, track) => {
@@ -330,67 +337,7 @@ impl PlayerController {
             {
                 source = Err(err);
             }
-            for request in input {
-                let reply = match request {
-                    QueueRequest::Played(id) => {
-                        if let Ok(q) = &mut source
-                            && let Err(e) = q.played(id)
-                        {
-                            warn!(error=%e,"falha ao registrar histórico");
-                        }
-                        continue;
-                    }
-                    QueueRequest::Restore(index, _) => {
-                        if let Ok(queue) = &mut source {
-                            queue.index = index;
-                        }
-                        continue;
-                    }
-                    QueueRequest::Edit(session, edit) => {
-                        let result = source
-                            .as_mut()
-                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                            .and_then(|q| match edit {
-                                Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
-                                Edit::Collection(source, query, next) => q
-                                    .insert_collection(&source, &query, next)
-                                    .map(|q| (q, false)),
-                                Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
-                                Edit::Move(id, target, after) => {
-                                    q.move_item(id, target, after).map(|q| (q, false))
-                                }
-                                Edit::Remove(id) => q.remove(id),
-                            });
-                        PlayerCommand::Edited(session, result)
-                    }
-                    QueueRequest::Page(session, offset) => {
-                        let result = source
-                            .as_ref()
-                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                            .and_then(|q| q.page(offset));
-                        PlayerCommand::PageReady(session, offset, result)
-                    }
-                    QueueRequest::Resolve(step, mode, session) => {
-                        let result = source
-                            .as_mut()
-                            .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                            .and_then(|queue| {
-                                match step {
-                                    Step::Next(manual) if !queue.next(mode, manual)? => {
-                                        return Ok(None);
-                                    }
-                                    Step::Previous => queue.previous()?,
-                                    _ => {}
-                                }
-                                queue.candidate().map(Some)
-                            });
-                        PlayerCommand::Resolved { session, result }
-                    }
-                };
-                if output.send(reply).is_err() {
-                    break;
-                }
-            }
+            Self::serve_catalog(source, input, output);
         }))?;
         self.send(PlayerCommand::LoadQueue {
             queue: PlaybackQueue::single(track, index, total),
@@ -403,6 +350,135 @@ impl PlayerController {
             }),
             initial_seek_ms: 0,
         })
+    }
+
+    fn serve_catalog(
+        mut source: Result<ActiveQueue>,
+        input: Receiver<QueueRequest>,
+        output: Sender<PlayerCommand>,
+    ) {
+        for request in input {
+            let reply = match request {
+                QueueRequest::Save(state, id, ack) => {
+                    let result = source
+                        .as_mut()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|q| q.save(&state, id));
+                    if let Some(ack) = ack {
+                        let _ = ack.send(result);
+                    } else if let Err(err) = result {
+                        let _ = output.send(PlayerCommand::SessionError(err.to_string()));
+                    }
+                    continue;
+                }
+                QueueRequest::Played(id) => {
+                    if let Ok(q) = &mut source
+                        && let Err(e) = q.played(id)
+                    {
+                        warn!(error=%e,"falha ao registrar histórico");
+                    }
+                    continue;
+                }
+                QueueRequest::Restore(index, _) => {
+                    if let Ok(queue) = &mut source {
+                        queue.index = index;
+                    }
+                    continue;
+                }
+                QueueRequest::Edit(session, edit) => {
+                    let result = source
+                        .as_mut()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|q| match edit {
+                            Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
+                            Edit::Collection(source, query, next) => q
+                                .insert_collection(&source, &query, next)
+                                .map(|q| (q, false)),
+                            Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
+                            Edit::Move(id, target, after) => {
+                                q.move_item(id, target, after).map(|q| (q, false))
+                            }
+                            Edit::Remove(id) => q.remove(id),
+                        });
+                    PlayerCommand::Edited(session, result)
+                }
+                QueueRequest::Page(session, offset) => {
+                    let result = source
+                        .as_ref()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|q| q.page(offset));
+                    PlayerCommand::PageReady(session, offset, result)
+                }
+                QueueRequest::Resolve(step, mode, session) => {
+                    let result = source
+                        .as_mut()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|queue| {
+                            match step {
+                                Step::Next(manual) if !queue.next(mode, manual)? => {
+                                    return Ok(None);
+                                }
+                                Step::Previous => queue.previous()?,
+                                _ => {}
+                            }
+                            queue.candidate().map(Some)
+                        });
+                    PlayerCommand::Resolved { session, result }
+                }
+            };
+            if output.send(reply).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Recupera somente a sessão do desktop, sem iniciar decoder ou saída.
+    pub fn restore_desktop(&self, config: AppConfig) -> Result<()> {
+        let output = self.cmd_tx.clone();
+        self.read_queue(Box::new(move || {
+            let loaded = Database::open(config.db_path()).and_then(ActiveQueue::restore);
+            let (q, state) = match loaded {
+                Ok(Some(saved)) => saved,
+                Ok(None) => return,
+                Err(e) => {
+                    let _ = output.send(PlayerCommand::SessionError(e.to_string()));
+                    return;
+                }
+            };
+            let mut queue = match q.candidate() {
+                Ok(queue) => queue,
+                Err(e) => {
+                    let _ = output.send(PlayerCommand::SessionError(e.to_string()));
+                    return;
+                }
+            };
+            queue.set_repeat_mode(state.repeat_mode);
+            let (requests, input) = mpsc::channel();
+            let nav = Navigation {
+                session: Arc::new(()),
+                requests,
+                pending: 0,
+                failed: 0,
+                staged: false,
+            };
+            if output
+                .send(PlayerCommand::RestoreDesktop(Box::new((nav, queue, state))))
+                .is_ok()
+            {
+                Self::serve_catalog(Ok(q), input, output);
+            }
+        }))
+    }
+
+    pub fn save_desktop(&self) -> Result<()> {
+        self.send(PlayerCommand::SaveDesktop(None))
+    }
+
+    pub fn flush_desktop(&self) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        self.send(PlayerCommand::SaveDesktop(Some(tx)))?;
+        rx.recv()
+            .map_err(|_| SpotibeeError::Queue("Gravação da sessão interrompida".into()))?
     }
 
     pub fn set_shuffle(&self, enabled: bool) -> Result<()> {
@@ -552,6 +628,8 @@ struct AudioWorker {
     status: PlaybackStatus,
     decoder_eof: bool,
     seeked_to_end: bool,
+    restored_seek: Option<u64>,
+    confirmed: bool,
     running: bool,
 }
 
@@ -578,6 +656,8 @@ impl AudioWorker {
             status: PlaybackStatus::Stopped,
             decoder_eof: false,
             seeked_to_end: false,
+            restored_seek: None,
+            confirmed: false,
             running: true,
         }
     }
@@ -608,12 +688,64 @@ impl AudioWorker {
 
     fn handle_command(&mut self, cmd: PlayerCommand) {
         match cmd {
+            PlayerCommand::SessionError(message) => {
+                let _ = self.event_tx.send(PlayerEvent::Error(message));
+            }
+            PlayerCommand::RestoreDesktop(saved) => {
+                if self.navigation.is_none() && self.queue.current().is_none() {
+                    let (nav, queue, state) = *saved;
+                    let seek = state.seek_ms.min(
+                        queue
+                            .current()
+                            .map_or(0, |t| t.duration_ms.saturating_sub(1)),
+                    );
+                    self.navigation = Some(nav);
+                    self.queue = queue;
+                    self.confirmed = true;
+                    self.atomics.set_volume(state.volume);
+                    self.atomics.set_paused(true);
+                    self.restore_seek(seek);
+                    self.set_status(PlaybackStatus::Paused);
+                    let _ = self.event_tx.send(PlayerEvent::QueueChanged);
+                }
+            }
+            PlayerCommand::SaveDesktop(ack) => {
+                if self.confirmed
+                    && let Some(nav) = &self.navigation
+                {
+                    let state = PlaybackState {
+                        current_position: self.queue.current_index(),
+                        volume: self.atomics.volume(),
+                        seek_ms: self.current_position_ms(),
+                        repeat_mode: self.queue.repeat_mode(),
+                        shuffle: self.queue.shuffled,
+                    };
+                    let id = if self.status == PlaybackStatus::Stopped {
+                        None
+                    } else {
+                        self.queue.active_id
+                    };
+                    if nav
+                        .requests
+                        .send(QueueRequest::Save(state, id, ack))
+                        .is_err()
+                    {
+                        let _ = self
+                            .event_tx
+                            .send(PlayerEvent::Error("Leitor da sessão encerrado".into()));
+                    }
+                } else if let Some(tx) = ack {
+                    let _ = tx.send(Ok(()));
+                }
+            }
             PlayerCommand::LoadQueue {
                 mut queue,
                 navigation,
                 initial_seek_ms,
             } => {
                 queue.set_repeat_mode(self.queue.repeat_mode());
+                self.confirmed = false;
+                self.restored_seek = None;
                 self.navigation = navigation;
                 self.queue = queue;
                 if self.navigation.is_some() {
@@ -642,7 +774,8 @@ impl AudioWorker {
                     Ok(Some(mut queue)) => {
                         queue.set_repeat_mode(self.queue.repeat_mode());
                         self.queue = queue;
-                        self.open_current_track(0);
+                        let seek = self.restored_seek.take().unwrap_or(0);
+                        self.open_current_track(seek);
                     }
                     Ok(None) => {
                         nav.failed = 0;
@@ -721,6 +854,9 @@ impl AudioWorker {
                     self.set_status(PlaybackStatus::Paused);
                 }
             }
+            PlayerCommand::Resume | PlayerCommand::TogglePause if self.restored_seek.is_some() => {
+                self.navigate(Step::Current);
+            }
             PlayerCommand::Resume => {
                 if self.status == PlaybackStatus::Stopped && self.queue.current().is_some() {
                     self.navigate(Step::Current);
@@ -753,10 +889,14 @@ impl AudioWorker {
                         .requests
                         .send(QueueRequest::Restore(index, track.clone()));
                 }
+                self.restored_seek = None;
                 self.stop_playback(false);
             }
             PlayerCommand::SeekMs(target_ms) => {
                 self.perform_seek(target_ms);
+            }
+            PlayerCommand::SeekRelativeMs(delta) if self.restored_seek.is_some() => {
+                self.restore_seek(self.current_position_ms().saturating_add_signed(delta));
             }
             PlayerCommand::SeekRelativeMs(delta_ms) => {
                 let Some(decoder) = &self.decoder else {
@@ -801,6 +941,9 @@ impl AudioWorker {
     }
 
     fn navigate(&mut self, step: Step) {
+        if !matches!(step, Step::Current) {
+            self.restored_seek = None;
+        }
         if let Some(nav) = &mut self.navigation {
             if nav
                 .requests
@@ -910,6 +1053,7 @@ impl AudioWorker {
         if let Some(nav) = &mut self.navigation {
             nav.failed = 0;
         }
+        self.confirmed = true;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
         self.status = PlaybackStatus::Playing;
@@ -937,7 +1081,22 @@ impl AudioWorker {
             .send(PlayerEvent::StateChanged(PlaybackStatus::Playing));
     }
 
+    fn restore_seek(&mut self, ms: u64) {
+        let ms = ms.min(
+            self.queue
+                .current()
+                .map_or(0, |t| t.duration_ms.saturating_sub(1)),
+        );
+        self.restored_seek = Some(ms);
+        self.atomics
+            .set_played_frames(ms.saturating_mul(44100).div_ceil(1000));
+    }
+
     fn perform_seek(&mut self, target_ms: u64) {
+        if self.restored_seek.is_some() {
+            self.restore_seek(target_ms);
+            return;
+        }
         let Some(decoder) = self.decoder.as_mut() else {
             return;
         };

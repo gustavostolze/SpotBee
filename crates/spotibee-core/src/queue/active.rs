@@ -1,3 +1,5 @@
+mod session;
+
 use super::{PlaybackQueue, next_index};
 use crate::db::{Database, library_repo};
 use crate::{Occurrence, RepeatMode, Result, SpotibeeError};
@@ -9,6 +11,8 @@ pub(crate) struct ActiveQueue {
     db: Database,
     pub index: usize,
     len: usize,
+    dirty: bool,
+    saved_history: i64,
     pub(super) seed: Option<i64>,
     pub(super) history: i64,
 }
@@ -26,17 +30,8 @@ impl ActiveQueue {
         index: usize,
         expected: i64,
     ) -> Result<Self> {
+        Self::initialize(&db)?;
         let conn = db.conn();
-        conn.execute_batch(
-            "PRAGMA temp_store=FILE;
-            CREATE TEMP TABLE active (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                position INTEGER UNIQUE NOT NULL,
-                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL, source_id INTEGER,
-                original INTEGER
-            );
-            CREATE TEMP TABLE trail(seq INTEGER PRIMARY KEY, occurrence INTEGER NOT NULL);",
-        )?;
         let len = if let Some(query) = query {
             if matches!(source, crate::Collection::Tracks) {
                 let (_, _, insert, value) = library_repo::catalog_sql(query);
@@ -50,11 +45,12 @@ impl ActiveQueue {
                 [expected],
             )?
         };
-        Self::register_shuffle(conn)?;
         let current = Self {
             db,
             index,
             len,
+            dirty: true,
+            saved_history: 0,
             seed: None,
             history: 0,
         };
@@ -64,6 +60,21 @@ impl ActiveQueue {
             ));
         }
         Ok(current)
+    }
+
+    fn initialize(db: &Database) -> Result<()> {
+        let conn = db.conn();
+        conn.execute_batch(
+            "PRAGMA temp_store=FILE;
+            CREATE TEMP TABLE active (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                position INTEGER UNIQUE NOT NULL,
+                manual INTEGER NOT NULL DEFAULT 0, track_id INTEGER NOT NULL, source_id INTEGER,
+                original INTEGER
+            );
+            CREATE TEMP TABLE trail(seq INTEGER PRIMARY KEY, occurrence INTEGER NOT NULL);",
+        )?;
+        Self::register_shuffle(conn)
     }
 
     fn register_shuffle(conn: &rusqlite::Connection) -> Result<()> {
@@ -110,6 +121,7 @@ impl ActiveQueue {
             }
             Self::permute(&tx, self.index + 1, seed)?;
             tx.commit()?;
+            self.dirty = true;
             self.seed = seed;
         }
         self.current()
@@ -129,6 +141,7 @@ impl ActiveQueue {
         tx.execute("INSERT INTO trail(occurrence) VALUES(?1)", [id])?;
         let cursor = tx.last_insert_rowid();
         tx.commit()?;
+        self.saved_history = self.saved_history.min(self.history);
         self.history = cursor;
         Ok(())
     }
@@ -244,6 +257,7 @@ impl ActiveQueue {
         }
         let index = position(current)?;
         tx.commit()?;
+        self.dirty = true;
         self.index = index;
         self.current()
     }
@@ -264,6 +278,7 @@ impl ActiveQueue {
             [],
         )?;
         tx.commit()?;
+        self.dirty = true;
         self.len -= 1;
         let removed = position == self.index;
         if self.len == 0 {
@@ -309,6 +324,7 @@ impl ActiveQueue {
             tx.execute("DELETE FROM trail WHERE seq>?1", [self.history])?;
         }
         tx.commit()?;
+        self.dirty = true;
         self.len += n;
         self.current()
     }
@@ -345,6 +361,7 @@ impl ActiveQueue {
             tx.execute("DELETE FROM trail WHERE seq>?1", [self.history])?;
         }
         tx.commit()?;
+        self.dirty = true;
         self.len += 1;
         self.current()
     }
@@ -404,6 +421,7 @@ impl ActiveQueue {
                 tx.execute("UPDATE active SET position=?1 WHERE position=-1", [other])?;
             }
             tx.commit()?;
+            self.dirty = true;
             self.seed = seed;
             self.len -= removed;
         }
@@ -550,6 +568,68 @@ mod tests {
                 .map(|item| item.track.id)
                 .collect::<Vec<_>>(),
             [1, 2, 1, 2, 3, 4, 3, 4]
+        );
+    }
+
+    #[test]
+    fn sessao_desktop_atomica_e_isolada_da_cli() {
+        use crate::PlaybackState;
+        let size = if cfg!(debug_assertions) {
+            2000
+        } else {
+            100_000
+        };
+        let mut db = catalog(size);
+        crate::db::queue_repo::save_session(db.conn_mut(), &[4, 2], &PlaybackState::default())
+            .unwrap();
+        let mut q = ActiveQueue::prepare(db, Some(""), 0, 1).unwrap();
+        q.played(1).unwrap();
+        let start = std::time::Instant::now();
+        q.shuffle(Some(90)).unwrap();
+        let shuffled = start.elapsed();
+        q.next(RepeatMode::All, true).unwrap();
+        let id = q.current().unwrap().active_id.unwrap();
+        q.played(id).unwrap();
+        let state = PlaybackState {
+            current_position: Some(1),
+            seek_ms: 4312,
+            volume: 0.25,
+            repeat_mode: RepeatMode::All,
+            shuffle: true,
+        };
+        q.save(&state, Some(id)).unwrap();
+        let saved = start.elapsed();
+        let original = q.page(0).unwrap();
+        q.insert(2, true).unwrap();
+        assert!(
+            q.save(
+                &PlaybackState {
+                    volume: 2.,
+                    ..state
+                },
+                Some(id)
+            )
+            .is_err()
+        );
+        let db = q.db;
+        db.conn()
+            .execute_batch("DROP TABLE active; DROP TABLE trail")
+            .unwrap();
+        let restore = std::time::Instant::now();
+        let (mut restored, saved_state) = ActiveQueue::restore(db).unwrap().unwrap();
+        eprintln!(
+            "{size} shuffle {shuffled:?}, gravação {:?}, restauração {:?}",
+            saved - shuffled,
+            restore.elapsed()
+        );
+        assert_eq!(saved_state, state);
+        assert_eq!(restored.page(0).unwrap(), original);
+        restored.previous().unwrap();
+        assert_eq!(restored.track_id().unwrap(), 1);
+        let cli = crate::db::queue_repo::load_queue(restored.db.conn()).unwrap();
+        assert_eq!(
+            cli.iter().map(|item| item.track.id).collect::<Vec<_>>(),
+            [4, 2]
         );
     }
 

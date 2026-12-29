@@ -53,7 +53,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 catalog: Catalog::new(config.clone(), cc.egui_ctx.clone())?,
                 artwork: Artwork::new(cc.egui_ctx.clone())?,
-                player: Player::new(cc.egui_ctx.clone())?,
+                player: Player::new(cc.egui_ctx.clone(), config.clone())?,
                 import: Import::default(),
                 wheel: ui::Wheel::default(),
                 panels: ui::Panels::default(),
@@ -74,6 +74,12 @@ struct App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(err) = self.player.controller.flush_desktop() {
+            tracing::error!(error=%err,"Falha ao salvar a sessão");
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.wheel
             .capture(ctx, input, self.import.choosing_folder());
