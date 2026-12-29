@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::Context;
+use eframe::egui::{self, Context};
 use spotibee_core::{AppConfig, LibraryService, LibraryTrack, Result, TrackDetail};
 
 const PAGE: usize = 256;
@@ -78,6 +78,8 @@ pub struct Catalog {
     pending: Option<u64>,
     refresh_at: Option<Instant>,
     pub query: String,
+    pub selected: Option<(usize, spotibee_core::TrackSummary)>,
+    pub last_click: Option<egui::Id>,
     pub reset_scroll: bool,
     pub detail: Option<Box<TrackDetail>>,
     detail_id: Option<i64>,
@@ -141,6 +143,8 @@ impl Catalog {
             pending: None,
             refresh_at: Some(Instant::now()),
             query: String::new(),
+            selected: None,
+            last_click: None,
             reset_scroll: true,
             detail: None,
             detail_id: None,
@@ -168,6 +172,8 @@ impl Catalog {
     pub fn refresh(&mut self, delay: Duration) {
         self.revision += 1;
         self.refresh_at = Some(Instant::now() + delay);
+        self.selected = None;
+        self.last_click = None;
         self.reset_scroll = true;
         self.page = Page::default();
         self.first = None;

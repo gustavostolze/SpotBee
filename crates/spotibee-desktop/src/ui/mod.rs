@@ -1,4 +1,5 @@
 mod icons;
+mod rows;
 mod shortcuts;
 mod transport;
 
@@ -88,7 +89,7 @@ impl App {
         let keyboard = shortcuts::Keyboard::before_widgets(ui.ctx(), self.import.choosing_folder());
         self.nav(ui, h);
         self.now(ui, w, h);
-        self.library(ui, w, h);
+        self.library(ui, w, h, keyboard.list_key(ui.ctx()));
         self.controls(ui, w, h);
         self.shortcuts(ui, keyboard);
         for x in [LEFT, w - RIGHT] {
@@ -183,7 +184,7 @@ impl App {
                 ui,
                 left,
                 y + 60.,
-                "Clique em uma música para tocar.",
+                "Use o Play ou dê dois cliques.",
                 14.,
                 MUTED,
             );
@@ -234,7 +235,7 @@ impl App {
         );
     }
 
-    fn library(&mut self, ui: &mut Ui, w: f32, h: f32) {
+    fn library(&mut self, ui: &mut Ui, w: f32, h: f32, key: Option<Key>) {
         let x = LEFT + 24.;
         let width = w - LEFT - RIGHT - 48.;
         let field = rect(x, 22., width, 38.);
@@ -336,102 +337,77 @@ impl App {
         if std::mem::take(&mut self.catalog.reset_scroll) {
             scroll = scroll.vertical_scroll_offset(0.);
         }
+        let mut reveal = None;
+        if let Some(key) = key {
+            let selected = self.catalog.selected.as_ref();
+            if key == Key::Enter {
+                if let Some((index, track)) = selected {
+                    self.player
+                        .play(&self.config, &self.catalog, *index, track.clone());
+                }
+            } else {
+                let index = selected.map_or(0, |(i, _)| {
+                    if key == Key::ArrowUp {
+                        i.saturating_sub(1)
+                    } else {
+                        (i + 1).min(count - 1)
+                    }
+                });
+                if let Some(row) = self.catalog.row(index) {
+                    self.catalog.selected = Some((index, row.track.clone()));
+                    reveal = Some(index);
+                } else {
+                    scroll = scroll.vertical_scroll_offset(index as f32 * 50.);
+                }
+            }
+        }
         scroll.show_rows(&mut list, 50., count, |ui, range| {
             self.catalog.visible(range.clone());
+            if let Some(index) = reveal {
+                let y = ui.cursor().top() + (index as f32 - range.start as f32) * 50.;
+                ui.scroll_to_rect(rect(x, y, width, 50.), None);
+            }
             for index in range {
-                let (id, area) = ui.allocate_space(vec2(width + 16., 50.));
-                let y = area.center().y;
+                let (_, area) = ui.allocate_space(vec2(width + 16., 50.));
                 let Some(item) = self.catalog.row(index) else {
-                    label(ui, x, y, "…", 14., MUTED);
+                    label(ui, x, area.center().y, "…", 14., MUTED);
                     continue;
                 };
-                let track = &item.track;
+                let selected = self
+                    .catalog
+                    .selected
+                    .as_ref()
+                    .is_some_and(|(i, t)| *i == index && t.id == item.track.id);
                 let active = self
                     .player
                     .snapshot
                     .current_track
                     .as_ref()
-                    .is_some_and(|t| t.id == track.id);
-                // show_rows também prepara uma linha fora da área visível.
-                let sense = if ui.clip_rect().contains(area.center()) {
-                    Sense::click()
-                } else {
-                    Sense::CLICK
-                };
-                let r = ui
-                    .interact(area, id, sense)
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                if active || r.hovered() {
-                    ui.painter().rect_filled(
-                        area.shrink2(vec2(0., 1.)),
-                        6.,
-                        if active {
-                            Color32::from_rgb(57, 47, 32)
-                        } else {
-                            LINE
-                        },
-                    );
+                    .is_some_and(|t| t.id == item.track.id)
+                    .then_some(self.player.snapshot.status);
+                let action = rows::draw(ui, &mut self.artwork, area, item, index, selected, active);
+                match action {
+                    rows::Action::Select(id, double) => {
+                        let play = double && self.catalog.last_click == Some(id);
+                        let track = item.track.clone();
+                        if play {
+                            self.player
+                                .play(&self.config, &self.catalog, index, track.clone());
+                        }
+                        self.catalog.selected = Some((index, track));
+                        self.catalog.last_click = (!play).then_some(id);
+                        ui.ctx().request_repaint();
+                    }
+                    rows::Action::Play => {
+                        self.player
+                            .play(&self.config, &self.catalog, index, item.track.clone())
+                    }
+                    rows::Action::Toggle => self.perform(transport::Action::Toggle),
+                    rows::Action::None => continue,
+                    rows::Action::Link => {}
                 }
-                focus_outline(ui, &r, area.shrink(1.));
-                if active {
-                    icon(ui, Icon::Bars, rect(x, y - 10., 20., 20.));
-                } else {
-                    label(
-                        ui,
-                        x,
-                        y,
-                        &(index + 1).to_string(),
-                        if index >= 99999 { 10. } else { 12. },
-                        MUTED,
-                    );
-                }
-                cover(
-                    ui,
-                    &mut self.artwork,
-                    item.artwork_cache_path.as_deref(),
-                    rect(x + 44., y - 17., 34., 34.),
-                );
-                cell(
-                    ui,
-                    x + 90.,
-                    artist - 7.,
-                    y,
-                    &track.title,
-                    14.,
-                    if active { GOLD } else { WHITE },
-                );
-                cell(
-                    ui,
-                    artist,
-                    album - 7.,
-                    y,
-                    track.artist.as_deref().unwrap_or("—"),
-                    14.,
-                    SUB,
-                );
-                cell(
-                    ui,
-                    album,
-                    x + width - 56.,
-                    y,
-                    track.album.as_deref().unwrap_or("—"),
-                    14.,
-                    MUTED,
-                );
-                ui.painter().text(
-                    pos2(x + width - 5., y),
-                    Align2::RIGHT_CENTER,
-                    clock(track.duration_ms),
-                    FontId::proportional(14.),
-                    MUTED,
-                );
-                if r.clicked() {
-                    self.player
-                        .play(&self.config, &self.catalog, index, track.clone());
-                    ui.ctx().request_repaint();
-                }
-                if r.hovered() {
-                    r.on_hover_text(track.path.display().to_string());
+                if !matches!(action, rows::Action::Select(..)) {
+                    self.catalog.last_click = None;
                 }
             }
         });

@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.2.1 concluída após a estabilização da 2.1 em `92adced`. A próxima entrega é a **2.2.2**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 2.2.2 concluída. A próxima entrega é a **2.2.3**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -164,7 +164,7 @@ cargo run --release --locked -p spotibee-desktop -- --data-dir /caminho/para/dad
 ```
 
 1. Clique em **Importar pasta** e selecione a pasta de músicas. Confira o progresso, o resumo e a contagem ao repetir a importação.
-2. Role a tabela e busque parte do título ou nome de artista. Clique em uma faixa para tocar. **Músicas** limpa a busca.
+2. Role a tabela e busque parte do título ou nome de artista. Clique para selecionar e use Enter, duplo clique ou Play para tocar. **Músicas** limpa a busca.
 3. Confira a capa, a duração, o volume e a pausa. Arraste a barra de tempo e retome. Teste **Anterior** antes e depois dos três segundos e **Próxima**.
 4. Feche e abra novamente. A biblioteca deve estar disponível sem nova varredura.
 
@@ -233,7 +233,7 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 #### 2.2 — Interação, atalhos e responsividade
 
 - [x] **2.2.1** Integrar teclado, foco e roda do mouse aos controles existentes.
-- [ ] **2.2.2** Separar seleção, duplo clique, Play individual, links e indicadores de estado.
+- [x] **2.2.2** Separar seleção, duplo clique, Play individual, links e indicadores de estado.
 - [ ] **2.2.3** Adaptar colunas, altura da barra inferior e limites da janela à área útil.
 - [ ] **2.2.4** Permitir abrir, recolher, redimensionar e fixar painéis com animações leves.
 
@@ -247,6 +247,8 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 - A roda atua sobre a barra de progresso e os dois tempos ou sobre o ícone e a barra de volume. O desktop agrupa deltas de alta resolução. O core limita o seek relativo ao último milissegundo válido, evitando erro de fim de arquivo em FLAC e saltos repetidos para o último pacote.
 - Passaram formatação, Clippy, 54 testes no Linux, release Linux e compilação cruzada Windows x64. No Xvfb, foram verificados foco, busca, seletor de pastas, rolagem, arraste, pausa e retomada com catálogo temporário.
 - O usuário confirmou os atalhos, o Tab após o ajuste visual, os saltos em MP3, FLAC e WAV e a transição automática. O aviso `invalid main_data_begin` do Symphonia ocorreu nos mesmos cinco saltos em MP3 que na versão `92adced`, sem falha auditiva relatada. O touchpad foi simulado.
+
+**2.2.2 concluída** — Clique seleciona, Enter e duplo clique reproduzem. Controle e links têm alvos independentes. A navegação por ID entra na 2.4.3. Eventos egui e Xvfb com 400 MP3 sintéticos confirmaram numeração, foco, pausa, busca, rolagem e uma reprodução por ativação. Formatação, Clippy e 56 testes passaram no Linux.
 
 #### 2.3 — Fila dinâmica e repetição
 
@@ -367,4 +369,4 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.2.2.** Conferir `git status` e o histórico recente. Ler AGENTS.md, ROADMAP.md e SPEC.md, principalmente D04 e a seção 9. Hoje um clique na linha ainda toca. Separar seleção e reprodução, preservar a numeração e mostrar Play ou Pause ao passar o mouse. Testar cliques rápidos em linhas distintas e preservar o foco e os atalhos da 2.2.1.
+**Próximo passo previsto · 2.2.3.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Adaptar colunas, altura da barra inferior e limites da janela à área útil.

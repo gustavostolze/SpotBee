@@ -73,6 +73,24 @@ impl Keyboard {
         }
     }
 
+    pub(super) fn list_key(&self, ctx: &Context) -> Option<Key> {
+        if self.blocked || self.had_focus {
+            return None;
+        }
+        ctx.input_mut(|i| {
+            [Key::Enter, Key::ArrowDown, Key::ArrowUp]
+                .into_iter()
+                .find(|&key| {
+                    i.events.iter().any(|event| {
+                        matches!(event,
+                            Event::Key {key: k, modifiers, pressed: true, repeat, ..}
+                            if *k == key && !modifiers.any() && (!repeat || key != Key::Enter)
+                        )
+                    }) && i.consume_key(Modifiers::NONE, key)
+                })
+        })
+    }
+
     fn consume(self, ui: &Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let ctx = ui.ctx();
