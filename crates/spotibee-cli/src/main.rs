@@ -31,6 +31,13 @@ struct Cli {
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Covers {
+    Verify,
+    Repair,
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum Verify {
     Status,
     Pause,
@@ -52,6 +59,8 @@ enum MoveAction {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Verifica, recupera ou limpa cópias regeneráveis de capas.
+    Covers { action: Covers },
     /// Controla assinaturas completas em segundo plano.
     Verify { action: Verify },
     /// Lista ou confirma uma associação de arquivo ausente.
@@ -123,6 +132,25 @@ fn main() -> Result<()> {
     let mut library = LibraryService::open(&config)?;
 
     match cli.command {
+        Commands::Covers { action } => {
+            use spotibee_core::CoverMaintenance as M;
+            let operation = match action {
+                Covers::Clear => M::Clear,
+                Covers::Repair => M::Repair,
+                Covers::Verify => M::Verify,
+            };
+            let report = library.maintain_covers(operation, |r| {
+                if r.checked % 100 == 0 {
+                    eprintln!("{} capas verificadas", r.checked);
+                }
+            })?;
+            println!(
+                "Verificadas {} · recuperadas {} · indisponíveis {} · falhas {} · removidas {}",
+                report.checked, report.recovered, report.unavailable, report.failed, report.cleared
+            );
+            anyhow::ensure!(report.failed == 0, "Falha na manutenção de capas");
+            Ok(())
+        }
         Commands::Verify { action } => {
             match action {
                 Verify::Status => {}

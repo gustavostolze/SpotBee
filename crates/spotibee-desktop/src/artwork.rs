@@ -89,14 +89,30 @@ pub struct Artwork {
 }
 
 impl Artwork {
+    #[cfg(test)]
     pub fn new(ctx: Context) -> std::io::Result<Self> {
+        Self::with_library(ctx, None)
+    }
+
+    pub fn with_library(
+        ctx: Context,
+        config: Option<spotibee_core::AppConfig>,
+    ) -> std::io::Result<Self> {
         let (requests, input) = mpsc::sync_channel::<Key>(8);
         let (output, results) = mpsc::channel();
         thread::Builder::new()
             .name("spotibee-artwork".into())
             .spawn(move || {
+                let library=config.and_then(|c|spotibee_core::LibraryService::open(&c)
+                    .inspect_err(|e|tracing::warn!(error=%e,"Reparo indisponível")).ok());
                 for key in input {
-                    let image = match decode(&key.0, key.1) {
+                    let load=|| -> Result<ColorImage,Box<dyn std::error::Error>> {
+                        if let Some(lib)=&library && !lib.ensure_cover(&key.0)? {
+                            return Err("Fonte de capa indisponível".into());
+                        }
+                        decode(&key.0,key.1)
+                    };
+                    let image = match load() {
                         Ok(image) => Some(image),
                         Err(err) => {
                             tracing::warn!(path = %key.0.display(), error = %err, "falha ao carregar capa");

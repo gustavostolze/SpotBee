@@ -47,9 +47,7 @@ fn fluxo_completo_library_service_scan_busca_playlists_e_fila() {
     fs::create_dir_all(&album_dir).unwrap();
 
     // Capa externa compartilhada por todas as faixas da pasta.
-    let fake_jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
-    fs::write(album_dir.join("cover.jpg"), fake_jpg).unwrap();
-
+    fs::write(album_dir.join("cover.png"), png(3)).unwrap();
     let song1 = album_dir.join("01 - Horizonte.wav");
     let song2 = album_dir.join("02 - Nebulosa.wav");
     write_wav(&song1, 44_100, 440.0, 0.2);
@@ -363,4 +361,141 @@ fn sem_referencia_antiga_ou_com_tags_novas_mantem_separadas() {
             .unwrap();
         assert_eq!((report.added, report.missing, report.moved), (1, 1, 0));
     }
+}
+
+fn png(color: u8) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(2, 2, image::Rgb([color, 0, 0]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn r07_recupera_capa_embutida_sem_reimportar() {
+    use lofty::{
+        config::WriteOptions,
+        picture::{MimeType, Picture, PictureType},
+        prelude::TagExt,
+        tag::{Tag, TagType},
+    };
+    let temp = tempdir().unwrap();
+    let file = temp.path().join("teste.mp3");
+    let mut frame = [0u8; 417];
+    frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+    fs::write(&file, frame.repeat(64)).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    let bytes = png(1);
+    tag.push_picture(Picture::new_unchecked(
+        PictureType::CoverFront,
+        Some(MimeType::Png),
+        None,
+        bytes.clone(),
+    ));
+    tag.save_to_path(&file, WriteOptions::default()).unwrap();
+    fs::write(temp.path().join("cover.png"), png(2)).unwrap();
+    let mut lib = LibraryService::open_in_memory(temp.path().join("cache")).unwrap();
+    lib.scan_directory(temp.path(), ScanOptions::default(), |_| {})
+        .unwrap();
+    let cache = lib
+        .get_track_detail(1)
+        .unwrap()
+        .unwrap()
+        .artwork_cache_path
+        .unwrap();
+    assert_eq!(fs::read(&cache).unwrap(), bytes);
+    fs::remove_file(&cache).unwrap();
+    assert_eq!(
+        lib.scan_directory(temp.path(), ScanOptions::default(), |_| {})
+            .unwrap()
+            .unchanged,
+        1
+    );
+    assert!(!cache.exists());
+    assert!(lib.ensure_cover(&cache).unwrap());
+    assert_eq!(fs::read(&cache).unwrap(), bytes);
+    fs::write(&cache, &bytes[..8]).unwrap();
+    assert!(lib.ensure_cover(&cache).unwrap());
+    assert_eq!(fs::read(&cache).unwrap(), bytes);
+}
+
+#[test]
+fn originais_compartilhados_sobrevivem_a_limpeza_e_reparos_concorrentes() {
+    use spotibee_core::{CoverEdit, CoverMaintenance::*};
+    let tmp = tempdir().unwrap();
+    let cfg = AppConfig::from_base_dir(tmp.path());
+    let lib = LibraryService::open(&cfg).unwrap();
+    let a = lib.create_playlist("A", None).unwrap();
+    let b = lib.create_playlist("B", None).unwrap();
+    let file = tmp.path().join("importada.png");
+    fs::write(&file, png(1)).unwrap();
+    for (id, name) in [(a, "A"), (b, "B")] {
+        lib.edit_playlist(id, name, "", &CoverEdit::Replace(fs::read(&file).unwrap()))
+            .unwrap();
+    }
+    fs::remove_file(file).unwrap();
+    let path = lib.playlist_covers(a).unwrap().remove(0);
+    let original = tmp
+        .path()
+        .join("playlist-originals")
+        .join(path.file_stem().unwrap());
+    assert_eq!(fs::read(&original).unwrap(), png(1));
+    fs::remove_file(&original).unwrap(); // simula capa importada antes da migração
+    assert_eq!(lib.maintain_covers(Clear, |_| {}).unwrap().cleared, 1);
+    assert_eq!(fs::read(&original).unwrap(), png(1));
+    assert!(!path.exists());
+    lib.edit_playlist(a, "A", "", &CoverEdit::Replace(png(2)))
+        .unwrap();
+    assert_eq!(lib.maintain_covers(Verify, |_| {}).unwrap().unavailable, 1);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                assert!(
+                    LibraryService::open(&cfg)
+                        .unwrap()
+                        .ensure_cover(&path)
+                        .unwrap()
+                )
+            });
+        }
+    });
+    assert_eq!(
+        fs::read(&lib.playlist_covers(b).unwrap()[0]).unwrap(),
+        png(1)
+    );
+    fs::remove_file(original).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(lib.maintain_covers(Repair, |_| {}).unwrap().unavailable, 1);
+}
+
+#[test]
+fn repara_externa_apos_reconectar_e_preserva_cache_sem_fonte() {
+    use spotibee_core::CoverMaintenance::*;
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("music");
+    let offline = dir.path().join("offline");
+    fs::create_dir(&root).unwrap();
+    write_wav(&root.join("teste.wav"), 44100, 440., 0.2);
+    fs::write(root.join("cover.png"), png(3)).unwrap();
+    let mut lib = LibraryService::open_in_memory(dir.path().join("cache")).unwrap();
+    lib.scan_directory(&root, ScanOptions::default(), |_| {})
+        .unwrap();
+    let path = lib
+        .get_track_detail(1)
+        .unwrap()
+        .unwrap()
+        .artwork_cache_path
+        .unwrap();
+    fs::rename(&root, &offline).unwrap();
+    assert_eq!(lib.maintain_covers(Clear, |_| {}).unwrap().cleared, 0);
+    assert!(path.is_file());
+    fs::remove_file(&path).unwrap();
+    assert!(!lib.ensure_cover(&path).unwrap());
+    fs::rename(&offline, &root).unwrap();
+    let mut progress = 0;
+    let r = lib
+        .maintain_covers(Repair, |r| progress = r.checked)
+        .unwrap();
+    assert_eq!((r.checked, r.recovered, r.failed, progress), (1, 1, 0, 1));
+    assert_eq!(fs::read(path).unwrap(), png(3));
 }

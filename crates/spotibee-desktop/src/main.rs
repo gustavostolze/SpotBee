@@ -73,7 +73,7 @@ fn main() -> eframe::Result {
                 media: media::Media::new(cc),
                 window: window::Window::new(instance, &cc.egui_ctx)?,
                 catalog,
-                artwork: Artwork::new(cc.egui_ctx.clone())?,
+                artwork: Artwork::with_library(cc.egui_ctx.clone(), Some(config.clone()))?,
                 player: Player::new(cc.egui_ctx.clone(), config.clone())?,
                 import,
                 wheel: ui::Wheel::default(),

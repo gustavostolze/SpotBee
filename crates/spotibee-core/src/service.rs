@@ -1,4 +1,5 @@
 pub(crate) mod batch;
+pub mod covers;
 mod home;
 pub mod verification;
 
@@ -22,6 +23,7 @@ pub struct LibraryService {
     db: Database,
     ranking: RefCell<Option<(String, i64)>>,
     artwork_cache_dir: PathBuf,
+    originals: PathBuf,
 }
 
 fn validate_rating(rating: Option<u8>) -> Result<()> {
@@ -43,6 +45,7 @@ impl LibraryService {
             db,
             ranking: RefCell::default(),
             artwork_cache_dir: config.artwork_cache_dir().to_path_buf(),
+            originals: config.db_path().with_file_name("playlist-originals"),
         })
     }
 
@@ -52,6 +55,7 @@ impl LibraryService {
         Ok(Self {
             db,
             ranking: RefCell::default(),
+            originals: artwork_cache_dir.join("playlist-originals"),
             artwork_cache_dir,
         })
     }
@@ -262,6 +266,7 @@ impl LibraryService {
             crate::CoverEdit::Replace(bytes) => Some(crate::metadata::artwork::playlist_cover(
                 bytes,
                 &self.artwork_cache_dir,
+                &self.originals,
             )?),
             _ => None,
         };
@@ -692,7 +697,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(lib.playlist_by_id(a).unwrap().unwrap().name, "A");
-        let image = CoverEdit::Replace(b"\x89PNGdados".to_vec());
+        let image = CoverEdit::Replace(crate::metadata::artwork::test_png(4));
         lib.edit_playlist(a, "Uma", "texto", &image).unwrap();
         lib.edit_playlist(b, "Duas", "", &image).unwrap();
         let paths = lib.playlist_covers(b).unwrap();

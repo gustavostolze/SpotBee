@@ -562,7 +562,7 @@ mod tests {
     fn atualiza_capa_externa_sem_modificar_audio() {
         let dir = tempdir().unwrap();
         let track = dir.path().join("teste.wav");
-        let cover = dir.path().join("cover.jpg");
+        let cover = dir.path().join("cover.png");
         write_test_wav(&track, 440.0, 0.2);
         let mut service = crate::LibraryService::open_in_memory(dir.path().join("cache")).unwrap();
         let scan = |service: &mut crate::LibraryService| {
@@ -581,8 +581,8 @@ mod tests {
         };
         assert!(cached(&service).is_none());
         for byte in [1, 2] {
-            let bytes = [0xff, 0xd8, 0xff, byte];
-            fs::write(&cover, bytes).unwrap();
+            let bytes = crate::metadata::artwork::test_png(byte);
+            fs::write(&cover, &bytes).unwrap();
             assert_eq!(scan(&mut service).updated, 1);
             assert_eq!(fs::read(cached(&service).unwrap()).unwrap(), bytes);
             assert_eq!(scan(&mut service).unchanged, 1);
