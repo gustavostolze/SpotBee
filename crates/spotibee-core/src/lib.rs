@@ -12,7 +12,7 @@ pub mod service;
 
 pub use audio::PlayerController;
 pub use audio::devices::{OutputDevice, OutputFormat, OutputStatus};
-pub use audio::gain::{GainChoice, GainLevel, GainMode, GainSource};
+pub use audio::gain::{GainChoice, GainLevel, GainMode, GainReport, GainSource};
 pub use audio::output::OutputMetrics;
 pub use config::AppConfig;
 pub use error::{Result, SpotibeeError};
@@ -30,5 +30,6 @@ pub use scanner::ScanOptions;
 pub use service::LibraryService;
 pub use service::batch::{Batch, BatchAction, Destination, Duplicates, Selection, ViewRevision};
 pub use service::covers::{CoverMaintenance, CoverReport};
+pub use service::preferences::AudioClient;
 pub use service::session::{QueueSource, SessionQueue};
 pub use service::verification::{Reconciliation, VerificationProgress};

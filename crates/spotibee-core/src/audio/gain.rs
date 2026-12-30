@@ -1,6 +1,8 @@
 mod processing;
+mod report;
 pub use processing::GainLevel;
 pub(crate) use processing::GainStage;
+pub use report::GainReport;
 
 use crate::ReplayGain;
 

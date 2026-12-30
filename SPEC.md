@@ -552,3 +552,9 @@ Aceitar valores finitos e sufixo dB opcional, uma vez e sem diferenciar caixa. O
 `PlayerController::set_replay_gain` seleciona o modo. A consulta da ocorrência é feita no leitor do catálogo ou da fila da CLI. Sem fonte de dados ou se a consulta da faixa atual não responder em 30 ms, o ganho fica neutro. A previsão de B é revalidada antes de entrar no anel. O modo desligado evita a consulta e preserva as amostras. A correção usa `min(10^(dB/20), 1/pico)` depois da conversão de taxa e canais. Na falta de pico não amplifica. Para pico individual maior que o do álbum, respeita o teto mais restritivo.
 
 Mudanças manuais partem do fator corrente em 10 ms de áudio novo e respeitam imediatamente o novo teto. O anel existente continua tocando. A passagem natural aplica o ganho de cada ocorrência a partir do seu primeiro frame, inclusive quando o filtro usa antecipação. O teto declarado não protege de picos de conversão ou de aumentos posteriores no EQ e no volume mestre.
+
+### 3.3.3 · Preferências e diagnóstico de ReplayGain
+
+A migração 0016 separa os modos da CLI e do desktop da sessão de reprodução. Na primeira abertura e diante de valor desconhecido, usar Desligado. Comunicar configuração inválida e falhas de gravação. A CLI oferece `replaygain [off|track|album] [--track ID]` para configurar e prever o efeito e a tecla `g` durante a reprodução. No desktop, usar o submenu ReplayGain em F10.
+
+`PlayerController::replay_gain` informa a escolha, a origem, o teto, o alvo e o fator entregue de acordo com os frames consumidos. Antes da entrega, indica espera de áudio. Volume mestre e dados de origem permanecem independentes. O comando `info` mantém os metadados separados da previsão.

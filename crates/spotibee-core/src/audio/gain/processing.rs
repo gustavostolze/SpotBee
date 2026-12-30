@@ -69,6 +69,14 @@ impl GainStage {
         self.elapsed < self.frames
     }
 
+    pub fn after(mut self, frames: u64) -> Self {
+        self.elapsed = self
+            .elapsed
+            .saturating_add(frames.min(u32::MAX as u64) as u32)
+            .min(self.frames);
+        self
+    }
+
     pub fn factor(&self) -> f32 {
         if !self.moving() {
             return self.level.factor;

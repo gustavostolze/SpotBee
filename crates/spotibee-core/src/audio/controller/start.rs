@@ -26,6 +26,7 @@ impl AudioWorker {
             index: queue_index,
         };
         self.confirmed = true;
+        self.reset_gain_clock();
         self.sync_ui_state();
         if let Some(nav) = &self.navigation
             && self.queue.active_id.is_some()

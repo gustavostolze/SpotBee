@@ -70,6 +70,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 15,
         sql: include_str!("../../migrations/0015_pending_advance.sql"),
     },
+    Migration {
+        version: 16,
+        sql: include_str!("../../migrations/0016_audio_settings.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

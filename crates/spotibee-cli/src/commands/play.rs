@@ -20,6 +20,12 @@ pub fn run(
             .unwrap_or(QueueSource::Search(&query)),
         _ => QueueSource::Search(&query),
     };
+    let gain = library
+        .gain_preference(spotibee_core::AudioClient::Cli)
+        .unwrap_or_else(|err| {
+            eprintln!("{err} Usando ReplayGain desligado.");
+            spotibee_core::GainMode::Off
+        });
     let queue = library.capture_queue(source)?;
     let state = queue.state();
     let volume = volume_pct
@@ -29,6 +35,7 @@ pub fn run(
     if let Some(id) = output {
         controller.select_output((id != "default").then_some(id))?;
     }
+    controller.set_replay_gain(gain)?;
     controller.set_repeat_mode(state.repeat_mode)?;
     controller.load_session_queue(&queue)?;
     player_ui::run_player_loop(&queue, &controller, state.shuffle)

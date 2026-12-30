@@ -310,6 +310,24 @@ impl App {
                 self.catalog.picker(true, None);
                 ui.close();
             }
+            ui.menu_button("ReplayGain", |ui| {
+                use spotibee_core::GainMode;
+                let report = self.player.controller.replay_gain();
+                for mode in [GainMode::Off, GainMode::Track, GainMode::Album] {
+                    if ui
+                        .selectable_label(mode == report.selected, mode.label())
+                        .clicked()
+                    {
+                        self.catalog.save_gain(mode);
+                        ui.close();
+                    }
+                }
+                if self.player.snapshot.current_track.is_some() {
+                    ui.separator();
+                    ui.set_max_width(260.);
+                    ui.label(report.to_string());
+                }
+            });
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
             ui.checkbox(
                 &mut self.panels.close_to_tray,

@@ -92,3 +92,28 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod preferences_tests {
+    use super::*;
+    use crate::AudioClient::{Cli, Desktop};
+
+    #[test]
+    fn preferencias_de_ganho_sao_independentes_e_atomicas() {
+        let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        for client in [Cli, Desktop] {
+            assert_eq!(lib.gain_preference(client).unwrap(), GainMode::Off)
+        }
+        lib.set_gain_preference(Desktop, GainMode::Album).unwrap();
+        lib.set_gain_preference(Cli, GainMode::Track).unwrap();
+        assert_eq!(lib.gain_preference(Desktop).unwrap(), GainMode::Album);
+        assert_eq!(lib.gain_preference(Cli).unwrap(), GainMode::Track);
+        lib.db.conn().execute_batch("UPDATE audio_settings SET gain_mode='quebrado' WHERE client='cli';
+            CREATE TRIGGER falha BEFORE UPDATE ON audio_settings BEGIN SELECT raise(ABORT,'falha'); END;").unwrap();
+        assert!(lib.gain_preference(Cli).is_err());
+        assert!(lib.set_gain_preference(Desktop, GainMode::Off).is_err());
+        assert_eq!(lib.gain_preference(Desktop).unwrap(), GainMode::Album);
+        assert!("inexistente".parse::<GainMode>().is_err());
+    }
+}

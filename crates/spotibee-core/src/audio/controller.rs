@@ -136,6 +136,7 @@ fn resolve_step(
 /// Metadados de snapshot compartilhados apenas entre a thread decodificadora e a UI/CLI (NUNCA o callback `cpal`).
 #[derive(Debug, Clone)]
 struct SharedUiState {
+    gains: Arc<gain::Timeline>,
     sequence: u64,
     status: PlaybackStatus,
     current_track: Option<TrackSummary>,
@@ -154,6 +155,7 @@ impl Default for SharedUiState {
         Self {
             status: PlaybackStatus::Stopped,
             sequence: 0,
+            gains: Default::default(),
             current_track: None,
             queue_index: None,
             occurrence_id: None,
@@ -1066,13 +1068,7 @@ impl AudioWorker {
             self.preparation.cancel();
         }
         match cmd {
-            PlayerCommand::Gain(mode) => {
-                if mode != self.gain_mode {
-                    self.gain_mode = mode;
-                    self.preparation.cancel();
-                    self.request_gain(self.decoder.is_none() || self.start_at.is_some());
-                }
-            }
+            PlayerCommand::Gain(mode) => self.select_gain(mode),
             PlayerCommand::Preview(reply) => self.preview(reply),
             PlayerCommand::RetryOutput => self.retry_output(),
             PlayerCommand::SessionError(session, message) => {
@@ -1504,6 +1500,7 @@ impl AudioWorker {
         self.atomics.set_played_frames(frames);
         self.decoder = Some(decoder);
         self.converter = Some(converter);
+        self.reset_gain_clock();
         self.raw_buf.clear();
         self.pcm_buf.clear();
         self.pcm_offset = 0;
@@ -1663,6 +1660,7 @@ impl AudioWorker {
                     .checked_div(1_000)
                     .unwrap_or(0);
                 self.atomics.set_played_frames(frames);
+                self.reset_gain_clock();
                 debug!(target_ms, actual_ms, "seek aplicado");
             }
             Err(err) => {
@@ -1814,6 +1812,7 @@ impl AudioWorker {
         self.pcm_offset = 0;
         self.tail_finished = false;
         self.decoder_eof = false;
+        self.reset_gain_clock();
         self.set_status(PlaybackStatus::Stopped);
 
         if notify_ended {

@@ -125,6 +125,10 @@ impl SessionQueue {
             .map_err(|_| SpotibeeError::Queue("Leitor da fila interrompido".into()))
     }
 
+    pub fn save_gain(&self, mode: crate::GainMode) -> Result<()> {
+        super::preferences::store_gain(self.database()?.conn(), crate::AudioClient::Cli, mode)
+    }
+
     pub fn state(&self) -> &PlaybackState {
         &self.state
     }

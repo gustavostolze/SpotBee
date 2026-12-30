@@ -68,7 +68,7 @@ pub fn run_player_loop(
 
     if is_tty {
         println!(
-            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [o] Saída  [d] Padrão  [t] Tentar novamente  [q] Sair\r"
+            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [g] ReplayGain  [o] Saída  [d] Padrão  [t] Tentar novamente  [q] Sair\r"
         );
     }
 
@@ -134,6 +134,10 @@ pub fn run_player_loop(
                     active.name, active.id, status.rate, status.sample_type
                 ));
             }
+            let report = controller.replay_gain();
+            if report.selected != spotibee_core::GainMode::Off || report.moving {
+                line.push_str(&format!(" · {report}"));
+            }
             if line != last_rendered {
                 let _ = write!(io::stdout(), "\r{line}\x1b[K");
                 let _ = io::stdout().flush();
@@ -172,6 +176,20 @@ pub fn run_player_loop(
                     continue;
                 }
                 match key.code {
+                    KeyCode::Char('g') => {
+                        use spotibee_core::GainMode::*;
+                        let next = match controller.replay_gain().selected {
+                            Off => Track,
+                            Track => Album,
+                            Album => Off,
+                        };
+                        if let Err(err) = queue
+                            .save_gain(next)
+                            .and_then(|()| controller.set_replay_gain(next))
+                        {
+                            eprintln!("Falha ao ajustar ReplayGain. {err}");
+                        }
+                    }
                     KeyCode::Char('t') => controller.retry_output()?,
                     KeyCode::Char('d') => controller.select_output(None)?,
                     KeyCode::Char('o') => {

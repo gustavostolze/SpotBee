@@ -87,6 +87,9 @@ impl Player {
     }
 
     pub fn poll(&mut self, ctx: &Context, catalog: &mut Catalog) {
+        if let Some(mode) = catalog.gain.take() {
+            self.command(self.controller.set_replay_gain(mode));
+        }
         let mut save = false;
         loop {
             match self.controller.try_recv_event() {

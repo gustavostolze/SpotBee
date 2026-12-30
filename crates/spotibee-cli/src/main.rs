@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{ArgAction, Parser, Subcommand};
-use spotibee_core::{AppConfig, LibraryService};
+use spotibee_core::{AppConfig, AudioClient, GainMode, LibraryService};
 use tracing_subscriber::EnvFilter;
 
 use crate::commands::playlist::PlaylistAction;
@@ -59,6 +59,13 @@ enum MoveAction {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Consulta ou salva o modo de ReplayGain da CLI (off, track, album).
+    Replaygain {
+        mode: Option<GainMode>,
+        /// Mostra a correção prevista para uma faixa pelo ID.
+        #[arg(long)]
+        track: Option<i64>,
+    },
     /// Lista saídas de áudio, identificadores e formatos disponíveis.
     Outputs,
     /// Verifica, recupera ou limpa cópias regeneráveis de capas.
@@ -141,6 +148,29 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Outputs => player_ui::list_outputs(),
+        Commands::Replaygain { mode, track } => {
+            let mode = if let Some(mode) = mode {
+                library.set_gain_preference(AudioClient::Cli, mode)?;
+                mode
+            } else {
+                library
+                    .gain_preference(AudioClient::Cli)
+                    .unwrap_or_else(|err| {
+                        eprintln!("{err} Usando ReplayGain desligado.");
+                        GainMode::Off
+                    })
+            };
+            if let Some(id) = track {
+                let volume = library.load_playback_state()?.volume.min(1.5);
+                println!(
+                    "Previsão · {}",
+                    library.replay_gain(id, mode).report(volume)
+                );
+            } else {
+                println!("ReplayGain {}", mode.label());
+            }
+            Ok(())
+        }
         Commands::Covers { action } => {
             use spotibee_core::CoverMaintenance as M;
             let operation = match action {

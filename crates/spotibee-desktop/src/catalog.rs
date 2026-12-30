@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context};
 use spotibee_core::{
-    AppConfig, Collection, Directory, Entry, LibraryService, LibraryTrack, Result, SortKey,
-    TrackDetail, TrackOrder,
+    AppConfig, AudioClient, Collection, Directory, Entry, GainMode, LibraryService, LibraryTrack,
+    Result, SortKey, TrackDetail, TrackOrder,
 };
 
 use crate::playlists::{Lists, Task, Update};
@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Gain(GainMode),
     Freeze(Box<spotibee_core::Batch>, spotibee_core::ViewRevision),
     Home(crate::home::Task),
     Remember(Option<i64>, Option<TrackOrder>),
@@ -31,6 +32,7 @@ enum Request {
 }
 
 enum Reply {
+    Gain(GainMode),
     Home(Result<crate::home::Update>),
     Rated(i64, Option<u8>),
     Playlist(Result<Update>),
@@ -193,6 +195,7 @@ struct History {
 }
 
 pub struct Catalog {
+    pub gain: Option<GainMode>,
     pub home: crate::home::Home,
     pub start: Option<(Collection, spotibee_core::TrackSummary, usize, usize)>,
     pub lists: Lists,
@@ -231,8 +234,18 @@ impl Catalog {
                     Ok(library) => library,
                     Err(err) => return send(Reply::Unavailable(err.to_string())),
                 };
+                match library.gain_preference(AudioClient::Desktop) {
+                    Ok(mode) => send(Reply::Gain(mode)),
+                    Err(e) => send(Reply::Warning(format!("{e} Usando ReplayGain desligado."))),
+                }
                 for request in input {
                     match request {
+                        Request::Gain(mode) => {
+                            match library.set_gain_preference(AudioClient::Desktop, mode) {
+                                Ok(()) => send(Reply::Gain(mode)),
+                                Err(e) => send(Reply::Warning(e.to_string())),
+                            }
+                        }
                         Request::Freeze(batch, revision) => {
                             if !batch.selection.valid_for(revision)
                                 && let Err(e) = library.freeze_batch(&batch, revision)
@@ -318,6 +331,7 @@ impl Catalog {
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            gain: None,
             home: Default::default(),
             start: None,
             lists: Lists::default(),
@@ -339,6 +353,10 @@ impl Catalog {
             error: None,
             warning: None,
         }
+    }
+
+    pub fn save_gain(&mut self, mode: GainMode) {
+        self.send(Request::Gain(mode));
     }
 
     pub fn home_task(&mut self, task: crate::home::Task) {
@@ -580,6 +598,7 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Gain(mode) => self.gain = Some(mode),
                 Reply::Home(result) => match result {
                     Ok(crate::home::Update::Loaded(home)) => self.home = home,
                     Ok(crate::home::Update::Start(source, track, index, total)) => {
