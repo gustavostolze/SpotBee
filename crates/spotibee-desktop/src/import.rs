@@ -10,6 +10,8 @@ use eframe::egui::Context;
 use spotibee_core::{AppConfig, LibraryService, Result, ScanOptions, ScanProgress, ScanReport};
 
 enum Event {
+    Reconnected,
+    Activity(spotibee_core::RootActivity),
     Observing(Result<spotibee_core::RootObserver>),
     Progress(ScanProgress),
     Finished(Result<ScanReport>),
@@ -19,8 +21,10 @@ enum Event {
 #[derive(Default)]
 pub struct Import {
     observer: Option<spotibee_core::RootObserver>,
+    activity: Option<spotibee_core::RootActivity>,
     monitor_error: Option<String>,
     refresh_pending: bool,
+    progress_pending: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
     events: Option<Receiver<Event>>,
     scanner: Option<thread::JoinHandle<()>>,
@@ -134,7 +138,7 @@ impl Import {
             ui.label(error);
         }
         let roots = self
-            .observer
+            .activity
             .as_ref()
             .map(|o| o.status())
             .unwrap_or_default();
@@ -158,14 +162,29 @@ impl Import {
                                 None,
                             );
                         }
+                        if root.running {
+                            ui.label("Verificando…");
+                        }
+                        if root.unavailable {
+                            ui.label("Origem indisponível · confira a montagem e use F5");
+                        }
+                        if let Some(r) = root.last {
+                            ui.label(format!(
+                                "Inclusões {} · Alterações {} · Movimentos {} · Ausências {} · Falhas {}",
+                                r.added, r.updated, r.moved, r.missing, r.failed
+                            ));
+                            ui.label(format!(
+                                "Eventos {} · Passagens {}",
+                                root.events, root.passes
+                            ));
+                        }
+                        if root.pending {
+                            ui.label("Verificação pendente");
+                        }
                         if let Some(err) = root.error {
                             ui.label(err);
                         } else if root.active {
-                            ui.label(if root.pending {
-                                "Atualização pendente"
-                            } else {
-                                "Monitoramento ativo"
-                            });
+                            ui.label("Monitoramento ativo");
                         }
                     }
                 });
@@ -186,12 +205,23 @@ impl Import {
         let previous = self.observer.take();
         self.stop_verification();
         self.verify_config = Some(config.clone());
-        let (tx, events) = mpsc::channel();
+        // Reserva espaço para a atividade, o observador e o resultado final,
+        // inclusive quando a janela encerra antes de consumir o progresso.
+        let (tx, events) = mpsc::sync_channel(8);
+        self.progress_pending.store(false, Ordering::Release);
+        let pending = self.progress_pending.clone();
         let worker = thread::Builder::new()
             .name("spotibee-scan".into())
             .spawn(move || {
                 let mut last = Instant::now();
                 let mut previous = previous;
+                let recovering = only.is_some_and(|id| {
+                    previous.as_ref().is_some_and(|o| {
+                        o.status()
+                            .iter()
+                            .any(|r| r.id == id && r.enabled && r.unavailable)
+                    })
+                });
                 let result = LibraryService::open(&config).and_then(|mut library| {
                     let preference = change
                         .map(|(id, on)| library.set_monitoring(id, on))
@@ -206,11 +236,16 @@ impl Import {
                             }
                         }
                     }
+                    if let Some(o) = &previous {
+                        let _ = tx.send(Event::Activity(o.activity()));
+                        ctx.request_repaint();
+                    }
                     let progress = |progress: ScanProgress| {
-                        if progress.scanned_files == 1
-                            || last.elapsed() >= Duration::from_millis(100)
+                        if (progress.scanned_files == 1
+                            || last.elapsed() >= Duration::from_millis(100))
+                            && !pending.swap(true, Ordering::AcqRel)
                         {
-                            let _ = tx.send(Event::Progress(progress));
+                            let _ = tx.try_send(Event::Progress(progress));
                             ctx.request_repaint();
                             last = Instant::now();
                         }
@@ -233,6 +268,12 @@ impl Import {
                         ),
                     }
                 });
+                ctx.request_repaint();
+                // Depois da volta comprovada, restaura as assinaturas antes
+                // da passagem de cobertura. Falhas não reiniciam as tentativas.
+                if recovering && result.as_ref().is_ok_and(|r| r.failed == 0) {
+                    let _ = tx.send(Event::Reconnected);
+                }
                 if let Some(observer) = previous {
                     let _ = tx.send(Event::Observing(Ok(observer)));
                 }
@@ -290,14 +331,21 @@ impl Import {
         };
         loop {
             match events.try_recv() {
+                Ok(Event::Reconnected) => self.refresh_pending = true,
+                Ok(Event::Activity(activity)) => self.activity = Some(activity),
                 Ok(Event::Observing(result)) => match result {
                     Ok(observer) => {
                         self.monitor_error = None;
+                        self.activity = Some(observer.activity());
                         self.observer = Some(observer);
                     }
-                    Err(error) => self.monitor_error = Some(error.to_string()),
+                    Err(error) => {
+                        self.activity = None;
+                        self.monitor_error = Some(error.to_string());
+                    }
                 },
                 Ok(Event::Progress(progress)) => {
+                    self.progress_pending.store(false, Ordering::Release);
                     self.status = format!(
                         "Importando · {} arquivos\n{}",
                         progress.scanned_files,
@@ -331,7 +379,7 @@ impl Import {
                         Ok(r) => {
                             self.warning = r.failed > 0;
                             self.status = format!(
-                                "{} analisados\n{} novos · {} alterados\n{} inalterados",
+                                "Analisados {}\nNovos {} · Alterados {}\nInalterados {}",
                                 r.scanned_files,
                                 r.added,
                                 r.updated + r.moved,

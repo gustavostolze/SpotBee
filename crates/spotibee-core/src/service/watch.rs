@@ -16,6 +16,11 @@ pub struct RootStatus {
     pub paths: usize,
     pub full: bool,
     pub events: u64,
+    pub running: bool,
+    pub unavailable: bool,
+    pub last: Option<ScanReport>,
+    pub revision: Option<crate::ViewRevision>,
+    pub passes: u64,
     pub error: Option<String>,
 }
 
@@ -172,6 +177,18 @@ impl LibraryService {
     }
 }
 
+#[derive(Clone)]
+pub struct RootActivity {
+    roots: Vec<RootStatus>,
+    pending: Vec<(i64, Arc<Signal>)>,
+}
+
+impl RootActivity {
+    pub fn status(&self) -> Vec<RootStatus> {
+        status(&self.roots, &self.pending)
+    }
+}
+
 pub struct RootObserver {
     roots: Vec<RootStatus>,
     sources: Vec<(i64, RecommendedWatcher, Arc<Signal>)>,
@@ -224,21 +241,26 @@ impl RootObserver {
         Some(id)
     }
 
-    pub fn finish(&self, id: i64, complete: bool) {
-        if let Some((_, s)) = self.pending.iter().find(|(key, _)| *key == id) {
-            s.finish(Instant::now(), complete);
+    pub fn activity(&self) -> RootActivity {
+        RootActivity {
+            roots: self.roots.clone(),
+            pending: self.pending.clone(),
         }
     }
 
     pub fn status(&self) -> Vec<RootStatus> {
-        let mut roots = self.roots.clone();
-        for (id, dirty) in &self.pending {
-            if let Some(root) = roots.iter_mut().find(|r| r.id == *id) {
-                dirty.status(root);
-            }
-        }
-        roots
+        status(&self.roots, &self.pending)
     }
+}
+
+fn status(roots: &[RootStatus], pending: &[(i64, Arc<Signal>)]) -> Vec<RootStatus> {
+    let mut result = roots.to_vec();
+    for (id, dirty) in pending {
+        if let Some(root) = result.iter_mut().find(|r| r.id == *id) {
+            dirty.status(root);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -492,6 +514,12 @@ fn interrupcao_apos_lote_conserva_so_confirmados_e_reagenda() -> Result<()> {
         },
     )?;
     assert_eq!(r.failed, 1);
+    let status = obs.status();
+    assert_eq!(status[0].passes, 1);
+    assert_eq!(status[0].revision, Some(other.view_revision()?));
+    let partial = status[0].last.as_ref().ok_or(SpotibeeError::Busy)?;
+    assert_eq!(partial.added + partial.unchanged, 250);
+    assert_eq!(partial.failed, 1);
     assert_eq!(
         other.db.conn().query_row(
             "SELECT count(*) FROM tracks WHERE scan_generation=2",
@@ -573,5 +601,26 @@ fn troca_no_meio_da_leitura_e_confirmacao_legada() -> Result<()> {
                 .get::<_, i64>(0))?,
         42
     );
+    Ok(())
+}
+
+#[test]
+fn revisao_muda_com_capa_externa_mas_nao_com_passagem_identica() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut lib = LibraryService::open_in_memory(tmp.path().join("cache"))?;
+    crate::audio::decoder::tests::write_wav(&tmp.path().join("a.wav"), 44100, 0.1);
+    let scan =
+        |l: &mut LibraryService| l.scan_directory(tmp.path(), ScanOptions::default(), |_| {});
+    scan(&mut lib)?;
+    let old = lib.view_revision()?;
+    std::fs::write(
+        tmp.path().join("cover.png"),
+        crate::metadata::artwork::test_png(1),
+    )?;
+    assert_eq!(scan(&mut lib)?.updated, 1);
+    let new = lib.view_revision()?;
+    assert_ne!(old, new);
+    assert_eq!(scan(&mut lib)?.unchanged, 1);
+    assert_eq!(new, lib.view_revision()?);
     Ok(())
 }

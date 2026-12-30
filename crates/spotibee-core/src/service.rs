@@ -150,42 +150,45 @@ impl LibraryService {
             let epoch = signal.map(|s| s.version());
             let proceed = || !cancel() && signal.map(|s| s.version()) == epoch;
             self.ranking.get_mut().take();
-            let report = LibraryScanner::new(&mut self.db, &self.artwork_cache_dir)
-                .automatic(&proceed)
-                .scan(&path, ScanOptions { prune: false }, |mut p| {
-                    p.scanned_files += total.scanned_files;
-                    progress(p);
-                });
             if let Some(s) = signal {
-                if matches!(report, Err(SpotibeeError::ScanInProgress(_))) {
-                    s.busy();
-                } else {
-                    s.finish(
-                        std::time::Instant::now(),
-                        report.as_ref().is_ok_and(|r| r.failed == 0),
-                    );
-                }
+                s.begin();
             }
-            match report {
-                Ok(r) => {
-                    total.scanned_files += r.scanned_files;
-                    total.added += r.added;
-                    total.moved += r.moved;
-                    total.updated += r.updated;
-                    total.unchanged += r.unchanged;
-                    total.failed += r.failed;
-                    total.missing += r.missing;
-                    if total.first_error.is_none() {
-                        total.first_error = r.first_error;
-                    }
+            let mut scanner =
+                LibraryScanner::new(&mut self.db, &self.artwork_cache_dir).automatic(&proceed);
+            let result = scanner.scan(&path, ScanOptions::default(), |mut p| {
+                p.scanned_files += total.scanned_files;
+                progress(p);
+            });
+            let busy = matches!(result, Err(SpotibeeError::ScanInProgress(_)));
+            let offline = result.is_err()
+                && !busy
+                && (!path.is_dir()
+                    || (proceed() && matches!(result, Err(SpotibeeError::Offline(_)))));
+            let report = result.unwrap_or_else(|err| {
+                tracing::warn!(root_id=id,error=%err,"Raiz não atualizada");
+                let mut partial = scanner.committed;
+                partial.root_id = id;
+                partial.failed += 1;
+                partial.first_error = Some(format!("{} · {err}", path.display()));
+                partial
+            });
+            if let Some(s) = signal {
+                if busy {
+                    s.busy()
+                } else {
+                    s.finish(std::time::Instant::now(), report.failed == 0);
                 }
-                Err(err) => {
-                    total.failed += 1;
-                    total
-                        .first_error
-                        .get_or_insert_with(|| format!("{} · {err}", path.display()));
-                    tracing::warn!(root_id=id,error=%err,"Raiz não atualizada");
-                }
+                s.publish(&report, self.view_revision().ok(), offline);
+            }
+            total.scanned_files += report.scanned_files;
+            total.added += report.added;
+            total.moved += report.moved;
+            total.updated += report.updated;
+            total.unchanged += report.unchanged;
+            total.failed += report.failed;
+            total.missing += report.missing;
+            if total.first_error.is_none() {
+                total.first_error = report.first_error;
             }
         }
         total.elapsed = started.elapsed();

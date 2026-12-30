@@ -42,6 +42,7 @@ pub(in crate::service) struct Signal {
     lost: AtomicBool,
     events: AtomicU64,
     count: Arc<AtomicUsize>,
+    publication: Mutex<RootStatus>,
 }
 
 impl Signal {
@@ -102,7 +103,36 @@ impl Signal {
         self.events.load(Ordering::Acquire)
     }
 
+    pub fn begin(&self) {
+        self.publication
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running = true;
+    }
+
+    pub fn publish(&self, r: &ScanReport, revision: Option<crate::ViewRevision>, offline: bool) {
+        let mut p = self.publication.lock().unwrap_or_else(|e| e.into_inner());
+        p.last = Some(r.clone());
+        p.revision = revision;
+        p.running = false;
+        p.unavailable = offline;
+        p.passes += 1;
+    }
+
     pub fn status(&self, root: &mut RootStatus) {
+        let p = self.publication.lock().unwrap_or_else(|e| e.into_inner());
+        root.passes = p.passes;
+        root.running = p.running;
+        root.last = p.last.clone();
+        root.revision = p.revision;
+        root.unavailable = p.unavailable;
+        if root.unavailable {
+            root.active = false;
+        }
+        if let Some(msg) = root.last.as_ref().and_then(|r| r.first_error.as_ref()) {
+            root.error = Some(msg.clone());
+        }
+        drop(p);
         let s = self.read(Instant::now());
         root.pending = s.deadline().is_some() || s.retries > 3;
         root.paths = s.paths.len();

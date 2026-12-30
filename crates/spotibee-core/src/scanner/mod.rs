@@ -50,6 +50,7 @@ enum PendingAction {
 /// Scanner incremental lazy que mantém o SQLite e o índice FTS5 sincronizados com o disco.
 pub struct LibraryScanner<'a> {
     automatic: bool,
+    pub(crate) committed: ScanReport,
     proceed: &'a dyn Fn() -> bool,
     origin: Option<origin::Origin>,
     db: &'a mut Database,
@@ -60,6 +61,7 @@ impl<'a> LibraryScanner<'a> {
     pub fn new(db: &'a mut Database, artwork_cache_dir: &'a Path) -> Self {
         Self {
             automatic: false,
+            committed: ScanReport::default(),
             proceed: &|| true,
             origin: None,
             db,
@@ -120,6 +122,10 @@ impl<'a> LibraryScanner<'a> {
             "iniciando varredura incremental"
         );
 
+        self.committed = ScanReport {
+            root_id: root.id,
+            ..Default::default()
+        };
         let mut report = ScanReport {
             root_id: root.id,
             ..ScanReport::default()
@@ -191,11 +197,13 @@ impl<'a> LibraryScanner<'a> {
 
             if batch.len() >= BATCH_SIZE {
                 self.flush_batch(root.id, generation, &mut batch)?;
+                self.committed = report.clone();
             }
         }
 
         if !batch.is_empty() {
             self.flush_batch(root.id, generation, &mut batch)?;
+            self.committed = report.clone();
         }
 
         self.check()?;
@@ -439,6 +447,7 @@ impl<'a> LibraryScanner<'a> {
             }
             check_origin(self.origin.as_ref(), self.proceed)?;
             tx.commit()?;
+            self.committed = report.clone();
         }
         Ok(())
     }

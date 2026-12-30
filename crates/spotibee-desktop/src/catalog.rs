@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Revision,
     CheckSmart(i64, spotibee_core::ViewRevision),
     Equalizer(Option<spotibee_core::EqAction>, usize),
     Gain(GainMode),
@@ -34,6 +35,7 @@ enum Request {
 }
 
 enum Reply {
+    Revision(Result<spotibee_core::ViewRevision>),
     Current(i64, spotibee_core::ViewRevision, Result<bool>),
     Equalizer(
         spotibee_core::EqPreference,
@@ -223,6 +225,10 @@ pub struct Catalog {
     pending: Option<u64>,
     refresh_at: Option<Instant>,
     check_smart: Option<Instant>,
+    checking: bool,
+    focused: bool,
+    pub changed: bool,
+    selected_ids: Vec<(i64, Option<i64>)>,
 
     pub last_click: Option<egui::Id>,
     pub reset_scroll: bool,
@@ -270,6 +276,7 @@ impl Catalog {
                 equalizer(None, 0);
                 for request in input {
                     match request {
+                        Request::Revision => send(Reply::Revision(library.view_revision())),
                         Request::Equalizer(action, offset) => equalizer(action, offset),
                         Request::CheckSmart(id, revision) => send(Reply::Current(
                             id,
@@ -332,15 +339,11 @@ impl Catalog {
                                     offset,
                                     count,
                                 )?;
-                                if directory.is_none() && revision == library.view_revision()? {
+                                if revision == library.view_revision()? {
                                     page.revision = Some(revision);
                                     page.projection =
                                         spotibee_core::Selection::new(page.count, 0..0);
-                                } else if page
-                                    .header
-                                    .as_ref()
-                                    .is_some_and(|(info, _)| info.is_smart)
-                                {
+                                } else {
                                     return Err(spotibee_core::SpotibeeError::Busy);
                                 }
                                 Ok(page)
@@ -389,6 +392,10 @@ impl Catalog {
             pending: None,
             refresh_at: Some(Instant::now()),
             check_smart: None,
+            checking: false,
+            focused: true,
+            changed: false,
+            selected_ids: Vec::new(),
             view: View::default(),
             tree: Tree::default(),
             recursive: true,
@@ -415,6 +422,7 @@ impl Catalog {
     }
 
     pub fn clear_selection(&mut self) {
+        self.selected_ids.clear();
         self.view.selection = Default::default();
         self.view.anchor = None;
         self.view.selected = None;
@@ -646,6 +654,60 @@ impl Catalog {
         }
     }
 
+    pub fn check_revision(&mut self, ctx: &Context, completed: bool) {
+        let focused = ctx.input(|i| i.focused);
+        if (completed || (focused && !self.focused)) && (!self.checking || completed) {
+            self.checking = true;
+            self.send(Request::Revision);
+        }
+        self.focused = focused;
+    }
+
+    fn invalidate_catalog(&mut self) {
+        self.changed = true;
+        self.home_task(crate::home::Task::Load);
+        self.tree_page(self.tree.offset);
+        self.list_page(self.lists.offset);
+        let ids = self
+            .page
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.view.selection.contains(i + self.page.offset))
+            .map(|(_, row)| (row.track.id, row.occurrence_id))
+            .collect::<Vec<_>>();
+        let complete = ids.len() == self.view.selection.count();
+        self.refresh_in_place();
+        if complete {
+            self.selected_ids = ids;
+        }
+    }
+
+    fn restore_selected(&mut self, ids: Vec<(i64, Option<i64>)>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut selection = self.range(0..0);
+        for key in ids {
+            let Some(i) = self
+                .page
+                .rows
+                .iter()
+                .position(|r| (r.track.id, r.occurrence_id) == key)
+            else {
+                return;
+            };
+            selection.toggle(self.page.offset + i);
+        }
+        self.view.anchor = selection.first();
+        self.view.selected = self
+            .view
+            .anchor
+            .and_then(|i| self.row(i).map(|r| (i, r.track.clone())));
+        self.view.selection = selection;
+        self.freeze();
+    }
+
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
@@ -655,12 +717,22 @@ impl Catalog {
                     self.presets = page;
                     self.preset_offset = offset;
                 }
+                Reply::Revision(result) => {
+                    self.checking = false;
+                    match result {
+                        Ok(revision) if self.page.revision != Some(revision) => {
+                            self.invalidate_catalog()
+                        }
+                        Err(e) => self.warning = Some(e.to_string()),
+                        _ => {}
+                    }
+                }
                 Reply::Current(id, revision, result) => {
                     if self.page.revision == Some(revision)
                         && self.view.source.base() == &Collection::Playlist(id)
                     {
                         match result {
-                            Ok(false) => self.refresh_in_place(),
+                            Ok(false) => self.invalidate_catalog(),
                             Ok(true) => {
                                 self.check_smart = Some(Instant::now() + Duration::from_secs(1))
                             }
@@ -732,6 +804,12 @@ impl Catalog {
                     if self.pending.take() == Some(self.revision) {
                         match page {
                             Ok(page) => {
+                                if self.page.revision.is_some()
+                                    && self.page.revision != page.revision
+                                {
+                                    self.invalidate_catalog();
+                                    continue;
+                                }
                                 if page.offset == 0 {
                                     self.first = page.rows.first().map(|row| row.track.clone());
                                 }
@@ -742,6 +820,7 @@ impl Catalog {
                                             Some(Instant::now() + Duration::from_secs(1));
                                     }
                                 }
+                                let selected_ids = std::mem::take(&mut self.selected_ids);
                                 if self.view.order != page.order
                                     || self.page.revision != page.revision
                                     || (self.view.selection.count() > 0
@@ -751,9 +830,11 @@ impl Catalog {
                                 }
                                 self.view.order = page.order;
                                 self.page = page;
+                                self.restore_selected(selected_ids);
                             }
                             Err(spotibee_core::SpotibeeError::Busy) => {
-                                self.refresh(Duration::from_millis(150))
+                                self.refresh_in_place();
+                                self.refresh_at = Some(Instant::now() + Duration::from_millis(150));
                             }
                             Err(err) => self.error = Some(err.to_string()),
                         }
@@ -868,32 +949,7 @@ mod tests {
         let (output, rx) = mpsc::channel();
         let mut catalog = Catalog::connect(tx, rx);
         catalog.poll(&ctx);
-        let row = LibraryTrack {
-            genre: None,
-            bitrate_kbps: None,
-            sample_rate: None,
-            play_count: 0,
-            last_played_local: None,
-            rating: None,
-            occurrence_id: None,
-            added_local: None,
-            artist_id: Some(5),
-            album_id: Some(8),
-            artwork_cache_path: None,
-            track: spotibee_core::TrackSummary {
-                id: 77,
-                path: "A.wav".into(),
-                title: "A".into(),
-                artist: None,
-                album: None,
-                track_number: None,
-                disc_number: 1,
-                year: None,
-                duration_ms: 5000,
-                codec: "wav".into(),
-                is_missing: false,
-            },
-        };
+        let row = sample_row();
         output
             .send(Reply::Page(Ok(Page {
                 rows: vec![row],
@@ -957,5 +1013,78 @@ mod tests {
         assert_eq!(page.needs_page(0..11), Some(0));
         assert_eq!(page.needs_page(99_989..100_000), Some(100_000 - PAGE));
         assert_eq!(page.needs_page(50_000..50_011), Some(50_000 - PAGE / 2));
+    }
+    fn sample_row() -> LibraryTrack {
+        LibraryTrack {
+            genre: None,
+            bitrate_kbps: None,
+            sample_rate: None,
+            play_count: 0,
+            last_played_local: None,
+            rating: None,
+            occurrence_id: None,
+            added_local: None,
+            artist_id: Some(5),
+            album_id: Some(8),
+            artwork_cache_path: None,
+            track: spotibee_core::TrackSummary {
+                id: 77,
+                path: "A.wav".into(),
+                title: "A".into(),
+                artist: None,
+                album: None,
+                track_number: None,
+                disc_number: 1,
+                year: None,
+                duration_ms: 5000,
+                codec: "wav".into(),
+                is_missing: false,
+            },
+        }
+    }
+
+    #[test]
+    fn revisao_identica_preserva_e_troca_revalida_por_ocorrencia() {
+        let ctx = Context::default();
+        let lib = LibraryService::open_in_memory(Default::default()).unwrap();
+        let revision = lib.view_revision().unwrap();
+        let (tx, _input) = mpsc::channel();
+        let (output, rx) = mpsc::channel();
+        let mut c = Catalog::connect(tx, rx);
+        c.poll(&ctx);
+        let mut row = sample_row();
+        row.occurrence_id = Some(81);
+        let mut other = sample_row();
+        other.occurrence_id = Some(82);
+        let send = |rev, rows: Vec<LibraryTrack>| {
+            output
+                .send(Reply::Page(Ok(Page {
+                    revision: Some(rev),
+                    count: rows.len(),
+                    rows,
+                    ..Default::default()
+                })))
+                .unwrap()
+        };
+        send(revision, vec![row.clone(), other.clone()]);
+        c.poll(&ctx);
+        c.select(0, row.track.clone(), egui::Modifiers::NONE);
+        output.send(Reply::Revision(Ok(revision))).unwrap();
+        c.poll(&ctx);
+        assert!(!c.changed);
+        assert_eq!(c.view.selection.first(), Some(0));
+        lib.create_playlist("Nova", None).unwrap();
+        let next = lib.view_revision().unwrap();
+        output.send(Reply::Revision(Ok(next))).unwrap();
+        c.poll(&ctx);
+        assert!(c.changed);
+        send(next, vec![other.clone(), row]);
+        c.poll(&ctx);
+        assert_eq!(c.view.selection.first(), Some(1));
+        c.invalidate_catalog();
+        c.poll(&ctx);
+        send(next, vec![other]);
+        c.poll(&ctx);
+        assert_eq!(c.view.selection.count(), 0);
     }
 }

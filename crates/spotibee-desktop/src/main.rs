@@ -114,18 +114,16 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if self.import.poll() {
-            self.catalog.home_task(home::Task::Load);
+        let completed = self.import.poll();
+        self.import.schedule(&self.config, ctx);
+        self.catalog.check_revision(ctx, completed);
+        self.catalog.poll(ctx);
+        if std::mem::take(&mut self.catalog.changed) {
             self.artwork.retry_failures();
-            self.catalog.refresh_in_place();
-            self.catalog.tree_page(0);
             if let Some(track) = &self.player.snapshot.current_track {
                 self.catalog.show_detail(track.id, false);
             }
         }
-
-        self.import.schedule(&self.config, ctx);
-        self.catalog.poll(ctx);
         if let Some(queue) = self.catalog.lists.queued.take() {
             let (batch, first, next) = *queue;
             self.player.command(self.player.controller.enqueue_batch(
