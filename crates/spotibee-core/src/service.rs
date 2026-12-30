@@ -43,10 +43,20 @@ fn validate_rating(rating: Option<u8>) -> Result<()> {
 }
 
 impl LibraryService {
+    /// Permite recusar um catálogo incompatível antes de criar travas ou cache.
+    pub fn check_compatibility(config: &AppConfig) -> Result<()> {
+        Database::check_path(config.db_path())
+    }
+
     /// Abre a biblioteca com base na configuração fornecida, criando diretórios e aplicando migrações.
     pub fn open(config: &AppConfig) -> Result<Self> {
-        config.ensure_dirs()?;
+        if let Some(dir) = config.db_path().parent()
+            && !dir.try_exists()?
+        {
+            std::fs::create_dir_all(dir)?;
+        }
         let db = Database::open(config.db_path())?;
+        config.ensure_dirs()?;
         db.conn().execute_batch("PRAGMA temp_store=FILE;")?;
         Ok(Self {
             db,

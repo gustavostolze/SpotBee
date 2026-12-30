@@ -45,6 +45,8 @@ fn main() -> eframe::Result {
             AppConfig::from_system_dirs().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?
         }
     };
+    spotibee_core::LibraryService::check_compatibility(&config)
+        .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     config
         .ensure_dirs()
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;

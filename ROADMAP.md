@@ -470,6 +470,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.6.4** Publica resultados por raiz e atualiza o catálogo sem substituir a reprodução.
 
+- [x] **3.7.1** Protege bancos futuros e valida migração, recuperação e vínculos com falhas induzidas.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

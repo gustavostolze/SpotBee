@@ -18,6 +18,15 @@ pub struct Database {
 }
 
 impl Database {
+    pub(crate) fn check_path(path: &Path) -> Result<()> {
+        if path.try_exists()? {
+            let conn =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            migrations::inspect(&conn)?;
+        }
+        Ok(())
+    }
+
     /// Abre (ou cria) o banco SQLite em disco, aplica PRAGMAs e executa migrações pendentes.
     pub fn open(path: &Path) -> Result<Self> {
         // Na primeira abertura, duas threads tentando ativar WAL ao mesmo
@@ -25,8 +34,9 @@ impl Database {
         static INITIALIZE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = INITIALIZE.lock().unwrap_or_else(|err| err.into_inner());
         let mut conn = Connection::open(path)?;
+        let done = migrations::inspect(&conn)?;
         configure_pragmas(&conn, false)?;
-        migrations::run_migrations(&mut conn)?;
+        migrations::advance(&mut conn, done)?;
         debug!(path = %path.display(), "banco SQLite aberto e migrado");
         Ok(Self { conn })
     }

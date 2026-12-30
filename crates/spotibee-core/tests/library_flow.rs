@@ -499,3 +499,36 @@ fn repara_externa_apos_reconectar_e_preserva_cache_sem_fonte() {
     assert_eq!((r.checked, r.recovered, r.failed, progress), (1, 1, 0, 1));
     assert_eq!(fs::read(path).unwrap(), png(3));
 }
+
+#[test]
+fn falha_depois_da_publicacao_preserva_original_e_referencia() {
+    use spotibee_core::{CoverEdit, db::Database};
+    let tmp = tempdir().unwrap();
+    let cfg = AppConfig::from_base_dir(tmp.path());
+    let lib = LibraryService::open(&cfg).unwrap();
+    let id = lib.create_playlist("A", None).unwrap();
+    let change = |n| lib.edit_playlist(id, "A", "", &CoverEdit::Replace(png(n)));
+    change(1).unwrap();
+    let old = lib.playlist_covers(id).unwrap().remove(0);
+    let db = Database::open(cfg.db_path()).unwrap();
+    db.conn().execute_batch("CREATE TRIGGER fail_cover BEFORE UPDATE ON playlists BEGIN SELECT raise(ABORT,'teste'); END;").unwrap();
+    assert!(change(2).is_err());
+    assert_eq!(lib.playlist_covers(id).unwrap(), std::slice::from_ref(&old));
+    assert_eq!(
+        tmp.path()
+            .join("playlist-originals")
+            .read_dir()
+            .unwrap()
+            .count(),
+        2
+    );
+    fs::remove_file(&old).unwrap();
+    assert!(lib.ensure_cover(&old).unwrap());
+    assert_eq!(fs::read(&old).unwrap(), png(1));
+    db.conn().execute_batch("DROP TRIGGER fail_cover").unwrap();
+    change(2).unwrap();
+    assert_eq!(
+        fs::read(lib.playlist_covers(id).unwrap().remove(0)).unwrap(),
+        png(2)
+    );
+}

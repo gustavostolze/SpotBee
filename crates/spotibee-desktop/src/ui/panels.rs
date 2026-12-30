@@ -44,6 +44,9 @@ struct Profile {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Panels {
+    version: u32,
+    #[serde(skip)]
+    protected: bool,
     tables: [std::collections::BTreeMap<String, columns::Table>; 3],
     profiles: [Option<Profile>; 3],
     pub(crate) close_to_tray: bool,
@@ -66,6 +69,8 @@ pub(crate) struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         Self {
+            version: 1,
+            protected: false,
             tables: Default::default(),
             profiles: [None; 3],
             close_to_tray: true,
@@ -97,23 +102,44 @@ impl Panels {
             if file.metadata()?.len() > 65536 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            Ok(serde_json::from_reader(io::BufReader::new(
-                file.take(65536),
-            ))?)
+            let prefs: Self = serde_json::from_reader(io::BufReader::new(file.take(65536)))?;
+            if prefs.version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "versão de preferências incompatível",
+                ));
+            }
+            Ok(prefs)
         };
         read().unwrap_or_else(|err| {
             if err.kind() != io::ErrorKind::NotFound {
                 tracing::warn!(error=%err, "Usando preferências padrão");
+                return Self {
+                    protected: true,
+                    ..Self::default()
+                };
             }
             Self::default()
         })
     }
 
     pub(crate) fn save(&mut self, db: &Path) -> io::Result<()> {
+        if self.protected || Self::load(db).protected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "preferências incompatíveis preservadas",
+            ));
+        }
         self.remember();
-        let temp = db.with_file_name("desktop.json.tmp");
-        fs::write(&temp, serde_json::to_vec(self)?)?;
-        fs::rename(temp, db.with_file_name("desktop.json"))
+        let dir = db.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".desktop.json-")
+            .tempfile_in(dir)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.as_file().sync_all()?;
+        file.persist(db.with_file_name("desktop.json"))
+            .map_err(|err| err.error)?;
+        Ok(())
     }
 
     fn remember(&mut self) {
@@ -467,6 +493,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporario_interrompido_nao_substitui_preferencias() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("library.db");
+        let stale = tmp.path().join("desktop.json.tmp");
+        fs::write(&stale, b"{")?;
+        let mut panels = Panels::default();
+        panels.save(&db)?;
+        let mut loaded = Panels::load(&db);
+        assert!(!loaded.protected);
+        loaded.recursive = false;
+        loaded.save(&db)?;
+        assert!(!Panels::load(&db).recursive);
+        assert_eq!(fs::read(stale)?, b"{");
+        Ok(())
+    }
+
+    #[test]
+    fn futuro_preserva_configuracao_incompativel() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("library.db");
+        let path = tmp.path().join("desktop.json");
+        let future = br#"{"version":2,"recursive":false,"novo":"preservar"}"#;
+        fs::write(&path, future)?;
+        let mut panels = Panels::load(&db);
+        assert!(panels.recursive);
+        assert!(panels.save(&db).is_err());
+        assert_eq!(fs::read(path)?, future);
+        Ok(())
+    }
 
     #[test]
     fn perfis_retornam_apos_redimensionar_e_reabrir() -> io::Result<()> {

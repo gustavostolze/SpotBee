@@ -220,10 +220,11 @@ impl Excluded {
         matches!(
             &*name,
             "desktop.json" | "desktop.json.tmp" | "desktop.lock" | "desktop.port"
-        ) || name.strip_prefix(&*base).is_some_and(|suffix| {
-            matches!(suffix, "" | "-wal" | "-shm" | "-journal")
-                || (suffix.starts_with(".scan-") && suffix.ends_with(".lock"))
-        })
+        ) || name.starts_with(".desktop.json-")
+            || name.strip_prefix(&*base).is_some_and(|suffix| {
+                matches!(suffix, "" | "-wal" | "-shm" | "-journal")
+                    || (suffix.starts_with(".scan-") && suffix.ends_with(".lock"))
+            })
     }
 }
 
