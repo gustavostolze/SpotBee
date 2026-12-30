@@ -6,6 +6,7 @@ use eframe::egui::Context;
 use spotibee_core::{AppConfig, LibraryService, Result, ScanOptions, ScanProgress, ScanReport};
 
 enum Event {
+    Observing(Result<spotibee_core::RootObserver>),
     Progress(ScanProgress),
     Finished(Result<ScanReport>),
     Selected(Option<std::path::PathBuf>, AppConfig, Context),
@@ -13,6 +14,8 @@ enum Event {
 
 #[derive(Default)]
 pub struct Import {
+    observer: Option<spotibee_core::RootObserver>,
+    monitor_error: Option<String>,
     events: Option<Receiver<Event>>,
     scanner: Option<thread::JoinHandle<()>>,
     verification: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
@@ -64,7 +67,7 @@ impl Import {
 
     pub fn refresh(&mut self, config: AppConfig, ctx: Context) {
         if !self.busy() && !self.closing {
-            self.scan(None, config, ctx);
+            self.scan(None, config, ctx, None);
         }
     }
 
@@ -99,7 +102,58 @@ impl Import {
         }
     }
 
-    fn scan(&mut self, folder: Option<std::path::PathBuf>, config: AppConfig, ctx: Context) {
+    pub fn monitoring(&mut self, ui: &mut eframe::egui::Ui, config: &AppConfig) {
+        ui.set_max_width(360.);
+        if let Some(error) = &self.monitor_error {
+            ui.label(error);
+        }
+        let roots = self
+            .observer
+            .as_ref()
+            .map(|o| o.status())
+            .unwrap_or_default();
+        if roots.is_empty() {
+            ui.label("Nenhuma pasta disponível para monitoramento.");
+        }
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            eframe::egui::ScrollArea::vertical()
+                .max_height(260.)
+                .show(ui, |ui| {
+                    for mut root in roots {
+                        if ui
+                            .checkbox(&mut root.enabled, root.path.to_string_lossy())
+                            .changed()
+                        {
+                            self.scan(
+                                None,
+                                config.clone(),
+                                ui.ctx().clone(),
+                                Some((root.id, root.enabled)),
+                            );
+                        }
+                        if let Some(err) = root.error {
+                            ui.label(err);
+                        } else if root.active {
+                            ui.label(if root.pending {
+                                "Atualização pendente"
+                            } else {
+                                "Monitoramento ativo"
+                            });
+                        }
+                    }
+                });
+        });
+        ui.label("F5 atualiza todas as pastas.");
+    }
+
+    fn scan(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        config: AppConfig,
+        ctx: Context,
+        change: Option<(i64, bool)>,
+    ) {
+        let previous = self.observer.take();
         self.stop_verification();
         self.verify_config = Some(config.clone());
         let (tx, events) = mpsc::channel();
@@ -107,7 +161,23 @@ impl Import {
             .name("spotibee-scan".into())
             .spawn(move || {
                 let mut last = Instant::now();
+                let mut previous = previous;
                 let result = LibraryService::open(&config).and_then(|mut library| {
+                    let preference = change
+                        .map(|(id, on)| library.set_monitoring(id, on))
+                        .transpose();
+                    let observe = |lib: &LibraryService| {
+                        let ui = ctx.clone();
+                        let _ = tx.send(Event::Observing(
+                            lib.observe_roots(move || ui.request_repaint()),
+                        ));
+                        ctx.request_repaint();
+                    };
+                    if folder.is_none() {
+                        drop(previous.take());
+                        observe(&library);
+                    }
+                    preference?;
                     let progress = |progress: ScanProgress| {
                         if progress.scanned_files == 1
                             || last.elapsed() >= Duration::from_millis(100)
@@ -119,7 +189,15 @@ impl Import {
                     };
                     match folder {
                         Some(path) => {
-                            library.scan_directory(&path, ScanOptions::default(), progress)
+                            let result =
+                                library.scan_directory(&path, ScanOptions::default(), progress);
+                            if let Some(mut observer) = previous.take() {
+                                let roots = observer.reload_roots(&library).map(|()| observer);
+                                let _ = tx.send(Event::Observing(roots));
+                            } else {
+                                observe(&library);
+                            }
+                            result
                         }
                         None => library.refresh_roots(progress),
                     }
@@ -170,6 +248,13 @@ impl Import {
         };
         loop {
             match events.try_recv() {
+                Ok(Event::Observing(result)) => match result {
+                    Ok(observer) => {
+                        self.monitor_error = None;
+                        self.observer = Some(observer);
+                    }
+                    Err(error) => self.monitor_error = Some(error.to_string()),
+                },
                 Ok(Event::Progress(progress)) => {
                     self.status = format!(
                         "Importando · {} arquivos\n{}",
@@ -185,7 +270,7 @@ impl Import {
                     self.status.clear();
                     self.events = None;
                     if let Some(folder) = folder {
-                        self.scan(Some(folder), config, ctx);
+                        self.scan(Some(folder), config, ctx, None);
                     }
                     return false;
                 }

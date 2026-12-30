@@ -609,3 +609,9 @@ Na CLI, `smart preview regra.json` mostra total e página sem salvar. Usar `smar
 A coleção aberta reutiliza uma avaliação por conexão até mudança de revisão ou vencimento. No desktop a verificação acontece pelo leitor a cada segundo. O filtro local e a ordenação valem para a página e a captura. O mosaico global prioriza a capa personalizada ou até quatro imagens distintas na ordem original. A listagem identifica regras sem avaliar todas para exibir totais. Consulte por ID para o total atual.
 
 Play captura as identidades da sequência no SQLite. A CLI usa a playlist inteira, inclusive acima de 50. Uma abertura inicial inválida da regra conserva a sessão anterior. O desktop valida em leitor separado com fila limitada e ignora respostas superadas. Contagens, Favoritas, exclusão e edição da regra atualizam a coleção sem reordenar a fila. Ações sobre seleção desatualizada são recusadas.
+
+### 3.6.1 · Observador por raiz
+
+A migração 0020 guarda apenas adesões explícitas pelo ID da raiz. F10 → Monitorar pastas mostra a preferência e o registro efetivo. O desktop mantém uma assinatura recursiva por raiz habilitada, sem seguir links, inclusive na bandeja. Registra antes da atualização inicial. F5 permite tentar outra vez após indisponibilidade. A CLI não ativa o observador. O cadastro sob transação imediata rejeita sobreposição por componentes. Conflitos herdados suspendem observação e varreduras conflitantes, inclusive prune, sem mudar a propriedade dos arquivos.
+
+notify 8.2.2 usa eventos nativos sem sondagem da árvore no Linux e Windows. Manter notify-types 2.2.0 no lock para Rust 1.89. Os sinais de mudança ficam pendentes para o agrupamento e a reconciliação da 3.6.2–3.

@@ -79,7 +79,13 @@ impl<'a> LibraryScanner<'a> {
         let canonical_root = fs::canonicalize(root_path)?;
         let started = Instant::now();
 
-        let root = register_or_get_root(self.db.conn(), &canonical_root)?;
+        let tx = self
+            .db
+            .conn_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::service::watch::ensure_owner(&tx, &canonical_root)?;
+        let root = register_or_get_root(&tx, &canonical_root)?;
+        tx.commit()?;
         // O bloqueio do SO cobre todos os lotes e é liberado mesmo se o processo cair.
         let _scan_lock = lock_root(self.db, root.id)?;
         let generation = next_scan_generation(self.db.conn(), root.id)?;
@@ -720,4 +726,32 @@ mod tests {
             .unwrap();
         assert_eq!(r6.pruned, 1);
     }
+}
+
+#[test]
+fn rejeita_sobreposicao_nas_duas_ordens_e_aceita_irmas() -> Result<()> {
+    for reverse in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let parent = tmp.path().join("Música");
+        let child = parent.join("Rock");
+        let sibling = parent.join("Rock2");
+        fs::create_dir_all(&child)?;
+        fs::create_dir(&sibling)?;
+        let mut db = Database::open_in_memory()?;
+        let mut scanner = LibraryScanner::new(&mut db, tmp.path());
+        let mut scan = |p: &Path| scanner.scan(p, ScanOptions::default(), |_| {});
+        let (a, b) = if reverse {
+            (&child, &parent)
+        } else {
+            (&parent, &child)
+        };
+        let id = scan(a)?.root_id;
+        assert_eq!(scan(&a.join("."))?.root_id, id);
+        assert!(matches!(scan(b), Err(SpotibeeError::InvalidInput(_))));
+        if reverse {
+            scan(&sibling)?;
+        }
+        assert_eq!(scan(a)?.root_id, id);
+    }
+    Ok(())
 }

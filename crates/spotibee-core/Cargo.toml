@@ -13,6 +13,7 @@ blake3.workspace = true
 cpal.workspace = true
 directories.workspace = true
 lofty.workspace = true
+notify = { version = "8.2.2", default-features = false }
 rtrb.workspace = true
 rusqlite = { workspace = true, features = ["functions"] }
 serde = { version = "1", features = ["derive"] }

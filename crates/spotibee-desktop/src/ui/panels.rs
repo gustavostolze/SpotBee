@@ -382,6 +382,9 @@ impl App {
                     self.player.controller.output_metrics().clipped_samples
                 ));
             });
+            ui.menu_button("Monitorar pastas", |ui| {
+                self.import.monitoring(ui, &self.config)
+            });
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
             ui.checkbox(
                 &mut self.panels.close_to_tray,

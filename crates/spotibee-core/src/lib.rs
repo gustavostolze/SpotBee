@@ -37,3 +37,4 @@ pub use service::presets::{EqAction, EqPreference, EqPreset, PresetKey, PresetPa
 pub use service::session::{QueueSource, SessionQueue};
 pub use service::smart::{SmartEvaluation, SmartKey, SmartPlaylist};
 pub use service::verification::{Reconciliation, VerificationProgress};
+pub use service::watch::{RootObserver, RootStatus};

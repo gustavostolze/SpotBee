@@ -7,6 +7,7 @@ pub(crate) mod presets;
 pub mod session;
 pub(crate) mod smart;
 pub mod verification;
+pub(crate) mod watch;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
