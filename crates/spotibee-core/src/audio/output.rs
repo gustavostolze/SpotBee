@@ -4,9 +4,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
-use tracing::{debug, error};
+use tracing::debug;
 
 use crate::error::{Result, SpotibeeError};
+
+/// Acumulado do controlador, inclusive após saltos e trocas de faixa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutputMetrics {
+    pub callbacks: u64,
+    pub media_frames: u64,
+    pub underruns: u64,
+    pub missing_frames: u64,
+    pub stream_errors: u64,
+}
 
 /// Estado atômico lock-free compartilhado com o callback real-time do `cpal`.
 ///
@@ -15,6 +25,13 @@ pub struct SharedAudioAtomics {
     volume_bits: AtomicU32,
     paused: AtomicBool,
     flushing: AtomicBool,
+    callbacks: AtomicU64,
+    media_frames: AtomicU64,
+    underruns: AtomicU64,
+    missing_frames: AtomicU64,
+    stream_errors: AtomicU64,
+    draining: AtomicBool,
+    started: AtomicBool,
     played_frames: AtomicU64,
 }
 
@@ -24,8 +41,33 @@ impl SharedAudioAtomics {
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 2.0).to_bits()),
             paused: AtomicBool::new(false),
             flushing: AtomicBool::new(false),
+            callbacks: AtomicU64::new(0),
+            media_frames: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            missing_frames: AtomicU64::new(0),
+            stream_errors: AtomicU64::new(0),
+            draining: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
         }
+    }
+
+    pub fn metrics(&self) -> OutputMetrics {
+        OutputMetrics {
+            callbacks: self.callbacks.load(Ordering::Relaxed),
+            media_frames: self.media_frames.load(Ordering::Relaxed),
+            underruns: self.underruns.load(Ordering::Relaxed),
+            missing_frames: self.missing_frames.load(Ordering::Relaxed),
+            stream_errors: self.stream_errors.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn drain(&self) {
+        self.draining.store(true, Ordering::Release);
+    }
+
+    fn signal_error(&self) {
+        self.stream_errors.fetch_add(1, Ordering::Relaxed);
     }
 
     #[inline]
@@ -61,6 +103,8 @@ impl SharedAudioAtomics {
 
     #[inline]
     pub fn clear_flush(&self) {
+        self.started.store(false, Ordering::Relaxed);
+        self.draining.store(false, Ordering::Relaxed);
         self.flushing.store(false, Ordering::Release);
     }
 
@@ -193,9 +237,8 @@ where
 {
     let channels = usize::from(config.channels.max(1));
 
-    let err_fn = |err: cpal::StreamError| {
-        error!(error = %err, "erro no stream de áudio cpal");
-    };
+    let errors = Arc::clone(&atomics);
+    let err_fn = move |_: cpal::StreamError| errors.signal_error();
 
     let stream = device
         .build_output_stream(
@@ -221,6 +264,7 @@ fn write_audio_callback<T>(
 ) where
     T: SizedSample + FromSample<f32>,
 {
+    atomics.callbacks.fetch_add(1, Ordering::Relaxed);
     let silence = T::from_sample(0.0f32);
 
     if atomics.is_flushing() {
@@ -242,7 +286,8 @@ fn write_audio_callback<T>(
 
     let volume = atomics.volume();
     let needed = output.len();
-    let available = consumer.slots().min(needed);
+    let frames = consumer.slots().min(needed) / channels;
+    let available = frames * channels;
 
     let mut written = 0usize;
     if available > 0
@@ -267,7 +312,183 @@ fn write_audio_callback<T>(
     }
 
     if written > 0 {
-        let frames = (written / channels) as u64;
-        atomics.add_played_frames(frames);
+        atomics.started.store(true, Ordering::Relaxed);
+        atomics
+            .media_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
+        atomics.add_played_frames(frames as u64);
+    }
+    if written < needed
+        && needed - written >= channels
+        && atomics.started.load(Ordering::Relaxed)
+        && !atomics.draining.load(Ordering::Acquire)
+    {
+        atomics.underruns.fetch_add(1, Ordering::Relaxed);
+        atomics
+            .missing_frames
+            .fetch_add(((needed - written) / channels) as u64, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aguarda_frame_estereo_completo() {
+        let (mut tx, mut rx) = RingBuffer::new(5);
+        let clock = SharedAudioAtomics::new(1.);
+        let mut data = [0f32; 2];
+        tx.push(0.5).unwrap();
+        write_audio_callback(&mut data, &mut rx, &clock, 2);
+        assert_eq!(data, [0., 0.]);
+        tx.push(-0.5).unwrap();
+        write_audio_callback(&mut data, &mut rx, &clock, 2);
+        assert_eq!(data, [0.5, -0.5]);
+        assert_eq!(clock.played_frames(), 1);
+    }
+
+    #[test]
+    fn carga_nominal_48khz() {
+        let (mut tx, mut rx) = RingBuffer::new(2048);
+        let clock = SharedAudioAtomics::new(0.5);
+        let mut data = [0f32; 960];
+        let start = std::time::Instant::now();
+        let n = if cfg!(debug_assertions) { 100 } else { 100_000 };
+        for _ in 0..n {
+            let mut chunk = tx.write_chunk(960).unwrap();
+            let (a, b) = chunk.as_mut_slices();
+            a.fill(0.25);
+            b.fill(0.25);
+            chunk.commit_all();
+            write_audio_callback(&mut data, &mut rx, &clock, 2);
+            std::hint::black_box(&data);
+        }
+        eprintln!("elapsed {:?} para {n} chamadas", start.elapsed());
+        assert_eq!(clock.played_frames(), 480 * n);
+        assert_eq!(clock.metrics().underruns, 0);
+    }
+}
+
+#[cfg(test)]
+mod simulation {
+    use super::*;
+    use std::time::Duration;
+
+    struct Bench {
+        clock: SharedAudioAtomics,
+        tx: Producer<f32>,
+        rx: Consumer<f32>,
+        channels: usize,
+        now: Duration,
+        first: Option<Duration>,
+    }
+
+    impl Bench {
+        fn new(channels: usize) -> Self {
+            let (tx, rx) = RingBuffer::new(512 * channels + 1);
+            Self {
+                clock: SharedAudioAtomics::new(1.),
+                tx,
+                rx,
+                channels,
+                now: Duration::ZERO,
+                first: None,
+            }
+        }
+
+        fn feed(&mut self, frames: usize, value: f32) {
+            for _ in 0..frames * self.channels {
+                assert!(self.tx.push(value).is_ok());
+            }
+        }
+
+        fn tick<T: SizedSample + FromSample<f32>>(&mut self, n: usize) -> Vec<T> {
+            let mut data = vec![T::from_sample(1f32); n * self.channels];
+            let old = self.clock.played_frames();
+            write_audio_callback(&mut data, &mut self.rx, &self.clock, self.channels);
+            if self.clock.played_frames() > old {
+                self.first.get_or_insert(self.now);
+            }
+            self.now += Duration::from_secs_f64(n as f64 / 48000.);
+            data
+        }
+    }
+
+    fn scenario<T: SizedSample + FromSample<f32> + std::fmt::Debug + PartialEq>(channels: usize) {
+        let mut b = Bench::new(channels);
+        let z = T::from_sample(0f32);
+        assert_eq!(b.tick::<T>(480), vec![z; 480 * channels]);
+        b.now += Duration::from_millis(3);
+        b.feed(384, 0.);
+        assert_eq!(b.tick::<T>(480), vec![z; 480 * channels]);
+        assert_eq!(b.first, Some(Duration::from_millis(13)));
+        assert_eq!(b.clock.played_frames(), 384);
+        assert_eq!(
+            (
+                b.clock.metrics().underruns,
+                b.clock.metrics().missing_frames
+            ),
+            (1, 96)
+        );
+
+        b.clock.set_paused(true);
+        b.feed(256, 0.75);
+        assert_eq!(b.tick::<T>(128), vec![z; 128 * channels]);
+        assert_eq!(b.clock.played_frames(), 384);
+        b.clock.set_paused(false);
+        b.clock.set_volume(0.);
+        assert_eq!(b.tick::<T>(128), vec![z; 128 * channels]);
+        assert_eq!(b.clock.played_frames(), 512);
+        b.clock.request_flush();
+        b.tick::<T>(128);
+        assert!(!b.clock.is_flushing());
+        assert_eq!(b.rx.slots(), 0);
+        assert_eq!(b.clock.played_frames(), 512);
+        b.clock.set_volume(0.5);
+        b.feed(384, -0.5);
+        b.clock.drain();
+        let data = b.tick::<T>(480);
+        assert_eq!(
+            data[..384 * channels],
+            vec![T::from_sample(-0.25f32); 384 * channels]
+        );
+        assert_eq!(data[384 * channels..], vec![z; 96 * channels]);
+        assert_eq!(b.clock.played_frames(), 896);
+        b.clock.signal_error();
+        b.now += Duration::from_secs(5);
+        assert_eq!(
+            b.clock.metrics(),
+            OutputMetrics {
+                callbacks: 6,
+                media_frames: 896,
+                underruns: 1,
+                missing_frames: 96,
+                stream_errors: 1
+            }
+        );
+    }
+
+    #[test]
+    fn relogio_da_midia_independe_de_pausa_falta_e_relogio_externo() {
+        for channels in [1, 2] {
+            scenario::<f32>(channels);
+            scenario::<i16>(channels);
+            scenario::<u16>(channels);
+        }
+    }
+
+    #[test]
+    fn extremos_e_polaridade_na_volta_do_anel() {
+        let mut b = Bench::new(2);
+        b.feed(512, 0.);
+        assert_eq!(b.tick::<u16>(512), vec![32768; 1024]);
+        for _ in 0..3 {
+            assert!(b.tx.push(-1.2).is_ok() && b.tx.push(1.2).is_ok());
+        }
+        assert_eq!(b.tick::<i16>(1), [i16::MIN, i16::MAX]);
+        assert_eq!(b.tick::<u16>(1), [0, u16::MAX]);
+        assert_eq!(b.tick::<f32>(1), [-1., 1.]);
     }
 }

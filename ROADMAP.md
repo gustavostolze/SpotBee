@@ -424,6 +424,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.0.6** CLI paginada com confirmação transacional após abertura. Formatação, Clippy, 141 testes, release Linux, mínimos Rust e compilação cruzada Windows x64 aprovados. Homologação nativa pendente.
 
+- [x] **3.1.1** Relógio por frames completos, métricas de faltas e bancada compartilhada. Formatação, Clippy e 145 testes passaram.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

@@ -11,6 +11,7 @@ pub mod scanner;
 pub mod service;
 
 pub use audio::PlayerController;
+pub use audio::output::OutputMetrics;
 pub use config::AppConfig;
 pub use error::{Result, SpotibeeError};
 pub use model::{

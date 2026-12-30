@@ -629,7 +629,12 @@ impl PlayerController {
         self.send(PlayerCommand::SetRepeatMode(mode))
     }
 
-    /// Retorna um snapshot instantâneo do estado atual para renderização na CLI ou UI.
+    /// Totais cumulativos do callback, lidos fora do caminho de áudio.
+    pub fn output_metrics(&self) -> super::output::OutputMetrics {
+        self.atomics.metrics()
+    }
+
+    /// Retorna o estado atual para renderização nos clientes.
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let guard = match self.ui_state.lock() {
             Ok(g) => g.clone(),
@@ -1275,11 +1280,13 @@ impl AudioWorker {
                 }
             }
             Ok(DecodeOutcome::Eof) => {
+                self.atomics.drain();
                 self.decoder_eof = true;
             }
             Err(err) => {
                 warn!(error = %err, "erro durante decodificação contínua");
                 let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+                self.atomics.drain();
                 self.decoder_eof = true;
             }
         }
@@ -1297,7 +1304,8 @@ impl AudioWorker {
         if free > output.capacity * 3 / 4 {
             crate::service::verification::yield_to_audio();
         }
-        let to_write = remaining.min(free);
+        let channels = usize::from(output.channels);
+        let to_write = remaining.min(free) / channels * channels;
         if to_write == 0 {
             return 0;
         }

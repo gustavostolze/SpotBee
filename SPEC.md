@@ -488,3 +488,7 @@ As consultas de coleção projetam IDs e posições antes de carregar os metadad
 LibraryService::capture_queue fixa a ordem no SQLite temporário. PlayerController::load_session_queue usa páginas de até 128 resumos, revalidando o ID na transição. A reprodução por termo limita a busca a 50. ID, playlist e retomada preservam seus próprios limites. Lacunas deslocam o cursor para a próxima posição ou a última disponível sem transferir o tempo salvo. A CLI confirma a sequência e o cursor juntos após abrir arquivo e saída. A falha inicial preserva a sessão anterior. O desktop mantém tabelas próprias.
 
 Em Linux release com 100 mil ocorrências, WAV sintético e ALSA nula, o pico mediano da CLI medido por VmHWM caiu de 41.316 para 15.216 KiB em playlist e de 41.572 para 14.944 KiB na retomada. O tempo do lançamento até a abertura caiu de 75,80 para 65,91 ms e de 70,43 para 66,15 ms, respectivamente. Cinco execuções por cenário. Abertura não mede latência física.
+
+### 3.1.1 · Relógio e bancada
+
+A posição conta frames completos entregues ao driver, inclusive silêncio da mídia e volume zero. O produtor e o consumidor preservam o alinhamento dos canais. PlayerController::output_metrics expõe totais acumulados de chamadas, frames entregues, chamadas com falta, frames faltantes e erros da saída. Espera inicial, pausa, limpeza e ociosidade após o fim sinalizado não geram faltas. O contador de mídia é independente do reposicionamento. A bancada injeta chamadas no mesmo consumidor CPAL com tempo controlado. A posição aproxima a escuta e não compensa a latência física.
