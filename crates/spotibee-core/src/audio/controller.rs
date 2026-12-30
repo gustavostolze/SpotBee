@@ -1117,9 +1117,10 @@ impl AudioWorker {
             None => return,
         };
 
-        let mut converter =
-            PcmConverter::new(spec.sample_rate, out_rate, spec.channels, out_channels);
-        converter.reset();
+        let converter = match PcmConverter::for_output(spec, out_rate, out_channels) {
+            Ok(c) => c,
+            Err(err) => return self.change_track(Err(err)),
+        };
 
         self.flush_ring_buffer();
         self.raw_buf.clear();
@@ -1242,7 +1243,7 @@ impl AudioWorker {
             let ring_empty = self
                 .output
                 .as_ref()
-                .map(|o| o.producer.slots() >= o.capacity.saturating_sub(64))
+                .map(|o| o.producer.slots() == o.capacity)
                 .unwrap_or(true);
 
             if ring_empty && self.navigation.as_ref().is_none_or(|nav| nav.pending == 0) {
@@ -1261,15 +1262,10 @@ impl AudioWorker {
         match decoder.decode_next(&mut self.raw_buf) {
             Ok(DecodeOutcome::Samples) => {
                 let spec = decoder.spec();
-                if let (Some(output), Some(converter)) =
-                    (self.output.as_ref(), self.converter.as_mut())
-                {
-                    converter.reconfigure(
-                        spec.sample_rate,
-                        output.sample_rate,
-                        spec.channels,
-                        output.channels,
-                    );
+                if let Some(converter) = self.converter.as_mut() {
+                    if let Err(err) = converter.update_format(spec, &mut self.pcm_buf) {
+                        return self.change_track(Err(err));
+                    }
                     converter.process(&self.raw_buf, &mut self.pcm_buf);
                     self.pcm_offset = 0;
                     let _ = self.push_pending_to_ring();
@@ -1280,6 +1276,9 @@ impl AudioWorker {
                 }
             }
             Ok(DecodeOutcome::Eof) => {
+                if let Some(converter) = self.converter.as_mut() {
+                    converter.finish(&mut self.pcm_buf);
+                }
                 self.atomics.drain();
                 self.decoder_eof = true;
             }

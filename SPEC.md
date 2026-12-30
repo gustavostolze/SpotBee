@@ -71,7 +71,7 @@ Critérios: 100% Rust sempre que possível (zero dependências C extras de codec
 | Decodificação de áudio | `symphonia` (`default-features = false`, features: `mp3`, `flac`, `ogg`, `vorbis`, `wav`, `pcm`, `isomp4`, `aac`) | Decodificação 100% Rust para os codecs priorizados, entrega buffers PCM brutos e suporta `seek` preciso — base ideal para gapless, ReplayGain e EQ na Fase 3. |
 | Saída de áudio | `cpal` | Abstrai ALSA/PipeWire/PulseAudio (Linux), WASAPI (Windows) e AAudio/Oboe (Android) com callback de tempo real e overhead mínimo. |
 | Buffer real-time (SPSC) | `rtrb` | Ring buffer lock-free e wait-free entre a thread decodificadora e o callback do `cpal`, evitando alocações ou travamentos (`Mutex`) na thread de áudio. |
-| Resampling de taxa | `rubato` *(ou conversor simples no MVP + `rubato` na sequência)* | Garante reprodução no pitch correto quando a taxa do arquivo (ex.: 44.1 kHz) difere da taxa fixa do dispositivo de saída (ex.: 48 kHz em PipeWire/WASAPI). |
+| Resampling de taxa | FIR polifásico interno (3.1.2) | Garante reprodução no pitch correto quando a taxa do arquivo (ex.: 44.1 kHz) difere da taxa fixa do dispositivo de saída (ex.: 48 kHz em PipeWire/WASAPI). |
 | Leitura de tags e capas | `lofty` | Biblioteca unificada em Rust puro para ID3v1/v2, Vorbis Comments, MP4 atoms e RIFF INFO; suporta multi-valor, `album_artist`, `disc_number`, ReplayGain e capas embutidas. |
 | Banco de dados | `rusqlite` (`features = ["bundled"]`) | Síncrono, rápido e previsível; `bundled` embute SQLite atualizado com `FTS5` garantido em Linux, Windows e Android. |
 | Varredura de pastas | `walkdir` | Iterador preguiçoso (*lazy*), leve e seguro contra loops de symlink para bibliotecas grandes. |
@@ -492,3 +492,9 @@ Em Linux release com 100 mil ocorrências, WAV sintético e ALSA nula, o pico me
 ### 3.1.1 · Relógio e bancada
 
 A posição conta frames completos entregues ao driver, inclusive silêncio da mídia e volume zero. O produtor e o consumidor preservam o alinhamento dos canais. PlayerController::output_metrics expõe totais acumulados de chamadas, frames entregues, chamadas com falta, frames faltantes e erros da saída. Espera inicial, pausa, limpeza e ociosidade após o fim sinalizado não geram faltas. O contador de mídia é independente do reposicionamento. A bancada injeta chamadas no mesmo consumidor CPAL com tempo controlado. A posição aproxima a escuta e não compensa a latência física.
+
+### 3.1.2 · Conversão e fim natural
+
+PcmConverter::new retorna Result. Para entradas multicanal use for_output com o layout informado pelo decoder. CPAL fornece contagem sem posições, portanto a saída aceita mono e estéreo. Mono duplica, estéreo para mono usa média. Na matriz estéreo, frontais valem 1 no respectivo lado, laterais e traseiros 1/√2, centro frontal 1/√2 em ambos, centro traseiro 0,5 e LFE 0,25 em ambos. Divide-se pela maior soma por lado, no mínimo 1. Posições desconhecidas retornam erro. Picos só são limitados na saída.
+
+Taxas iguais dispensam filtro. Com taxas diferentes, o FIR de janela Blackman usa fase inteira e até 512 fases tabeladas, antecipação de 24 frames de entrada multiplicada pela razão de redução, arredondada a múltiplo de quatro, limitada a 1.024. Em 96 → 48 kHz são 48 frames de entrada (0,5 ms). A fronteira acumula a duração e arredonda ao frame mais próximo, com empate para cima. A troca de formato carrega o resto fracionário. No fim natural, finish compensa o atraso uma vez e a fila espera o último frame do ring. Stop e salto descartam a cauda. Tolerância entre blocos do mesmo formato é zero, entre mono e um canal estéreo é 1e-6. A transição contínua entre arquivos pertence à 3.2.

@@ -21,6 +21,7 @@ use crate::error::{Result, SpotibeeError};
 pub struct AudioSpec {
     pub sample_rate: u32,
     pub channels: u16,
+    pub layout: Option<symphonia::core::audio::Channels>,
     pub duration_ms: u64,
 }
 
@@ -108,6 +109,7 @@ impl AudioDecoder {
             spec: AudioSpec {
                 sample_rate,
                 channels,
+                layout: codec_params.channels,
                 duration_ms,
             },
             is_mp3: codec_params.codec == CODEC_TYPE_MP3,
@@ -180,6 +182,7 @@ impl AudioDecoder {
 
                     let signal_spec = *decoded.spec();
                     self.spec.sample_rate = signal_spec.rate;
+                    self.spec.layout = Some(signal_spec.channels);
                     self.spec.channels =
                         u16::try_from(signal_spec.channels.count()).unwrap_or(self.spec.channels);
 
