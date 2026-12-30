@@ -378,7 +378,11 @@ fn compute_duration_ms(params: &symphonia::core::codecs::CodecParameters, fallba
 /// Verifica a abertura antes de substituir uma sessão por uma regra dinâmica.
 /// Decodifica no máximo o primeiro pacote útil, fora da saída de áudio.
 pub(crate) fn check_start(track: &crate::TrackSummary) -> Result<()> {
-    let mut decoder = AudioDecoder::open(&track.path, track.duration_ms)?;
+    check_packet(&track.path, track.duration_ms)
+}
+
+pub(crate) fn check_packet(path: &Path, duration_ms: u64) -> Result<()> {
+    let mut decoder = AudioDecoder::open(path, duration_ms)?;
     let mut block = Vec::new();
     for _ in 0..64 {
         match decoder.decode_next(&mut block)? {

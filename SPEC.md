@@ -615,3 +615,9 @@ Play captura as identidades da sequência no SQLite. A CLI usa a playlist inteir
 A migração 0020 guarda apenas adesões explícitas pelo ID da raiz. F10 → Monitorar pastas mostra a preferência e o registro efetivo. O desktop mantém uma assinatura recursiva por raiz habilitada, sem seguir links, inclusive na bandeja. Registra antes da atualização inicial. F5 permite tentar outra vez após indisponibilidade. A CLI não ativa o observador. O cadastro sob transação imediata rejeita sobreposição por componentes. Conflitos herdados suspendem observação e varreduras conflitantes, inclusive prune, sem mudar a propriedade dos arquivos.
 
 notify 8.2.2 usa eventos nativos sem sondagem da árvore no Linux e Windows. Manter notify-types 2.2.0 no lock para Rust 1.89. Os sinais de mudança ficam pendentes para o agrupamento e a reconciliação da 3.6.2–3.
+
+### 3.6.2 · Rajadas e estabilidade
+
+Cada raiz aguarda 750 ms de silêncio ou até 5 s de atividade contínua. O produtor usa tentativa de acesso sem esperar pelo scanner. Na contenção, perda ou excesso de 1.024 caminhos distintos por raiz ou 4.096 globais, o detalhe cede lugar à revisão integral. Perda sem origem vale para todas as assinaturas. Acessos e arquivos próprios ficam fora. As três novas tentativas esperam 1, 2 e 4 segundos sem progresso. Nova atividade reinicia a sequência.
+
+A atualização automática observa tamanho e modificação em tabela temporária, espera pelo menos 750 ms uma vez por raiz com itens a validar e verifica novamente. Valida o primeiro pacote de áudio, comprimento declarado de RIFF e imagens externas. Instabilidade suspende ausências. Uma cópia pausada com prefixo decodificável e sem tamanho confiável ainda pode parecer completa. A integração do agendamento com o desktop é da 3.6.3.

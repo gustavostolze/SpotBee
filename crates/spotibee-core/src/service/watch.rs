@@ -1,10 +1,10 @@
 use super::*;
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::Connection;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+mod signals;
+use signals::{Excluded, Signal};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
 pub struct RootStatus {
@@ -13,6 +13,9 @@ pub struct RootStatus {
     pub enabled: bool,
     pub active: bool,
     pub pending: bool,
+    pub paths: usize,
+    pub full: bool,
+    pub events: u64,
     pub error: Option<String>,
 }
 
@@ -98,11 +101,26 @@ impl LibraryService {
             sources: Vec::new(),
         };
         let wake = Arc::new(wake);
+        let count = Arc::default();
+        let exclude = Arc::new(Excluded::new(self));
+        let all: Arc<Vec<_>> = Arc::new(
+            observer
+                .roots
+                .iter()
+                .filter(|r| r.enabled && r.error.is_none())
+                .map(|r| (r.id, Arc::new(Signal::new(Arc::clone(&count)))))
+                .collect(),
+        );
         for root in &mut observer.roots {
             if !root.enabled || root.error.is_some() {
                 continue;
             }
-            let dirty = Arc::new(AtomicBool::default());
+            let Some((_, dirty)) = all.iter().find(|(id, _)| *id == root.id) else {
+                continue;
+            };
+            let dirty = dirty.clone();
+            let exclude = exclude.clone();
+            let all = all.clone();
             let signal = dirty.clone();
             let wake = wake.clone();
             let opened = (|| {
@@ -111,10 +129,26 @@ impl LibraryService {
                 }
                 let mut source = RecommendedWatcher::new(
                     move |event: notify::Result<notify::Event>| {
-                        if !matches!(event,Ok(ref e) if matches!(e.kind,EventKind::Access(_)))
-                            && !signal.swap(true, Ordering::Release)
-                        {
-                            wake();
+                        let now = Instant::now();
+                        match event {
+                            Ok(mut e) if !e.need_rescan() && !e.paths.is_empty() => {
+                                if matches!(e.kind, EventKind::Access(_)) {
+                                    return;
+                                }
+                                e.paths.retain(|p| !exclude.own(p));
+                                if !e.paths.is_empty() && signal.record(now, &e.paths) {
+                                    wake();
+                                }
+                            }
+                            _ => {
+                                let mut changed = false;
+                                for (_, s) in all.iter() {
+                                    changed |= s.record(now, &[]);
+                                }
+                                if changed {
+                                    wake();
+                                }
+                            }
                         }
                     },
                     Config::default().with_follow_symlinks(false),
@@ -138,7 +172,7 @@ impl LibraryService {
 
 pub struct RootObserver {
     roots: Vec<RootStatus>,
-    sources: Vec<(i64, RecommendedWatcher, Arc<AtomicBool>)>,
+    sources: Vec<(i64, RecommendedWatcher, Arc<Signal>)>,
 }
 
 impl RootObserver {
@@ -152,11 +186,33 @@ impl RootObserver {
         Ok(())
     }
 
+    pub fn next_delay(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.sources
+            .iter()
+            .filter_map(|(_, _, s)| s.delay(now))
+            .min()
+    }
+
+    pub fn take_due(&mut self) -> Option<i64> {
+        let now = Instant::now();
+        let i = self.sources.iter().position(|(_, _, s)| s.take(now))?;
+        let id = self.sources[i].0;
+        self.sources.rotate_left(i + 1);
+        Some(id)
+    }
+
+    pub fn finish(&self, id: i64, complete: bool) {
+        if let Some((_, _, s)) = self.sources.iter().find(|(key, _, _)| *key == id) {
+            s.finish(Instant::now(), complete);
+        }
+    }
+
     pub fn status(&self) -> Vec<RootStatus> {
         let mut roots = self.roots.clone();
         for (id, _, dirty) in &self.sources {
             if let Some(root) = roots.iter_mut().find(|r| r.id == *id) {
-                root.pending = dirty.load(Ordering::Acquire);
+                dirty.status(root);
             }
         }
         roots
@@ -238,4 +294,97 @@ mod tests {
         lib.set_monitoring(id, false)?;
         Ok(())
     }
+}
+
+#[test]
+fn copia_wav_pausada_nao_substitui_versao_integra() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut lib = LibraryService::open_in_memory(tmp.path().join("art"))?;
+    let path = tmp.path().join("a.wav");
+    crate::audio::decoder::tests::write_wav(&path, 44100, 1.);
+    lib.scan_directory(tmp.path(), ScanOptions::default(), |_| {})?;
+    let size = path.metadata()?.len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(8192)?;
+    let r = lib.refresh_roots(|_| {})?;
+    assert_eq!(r.failed, 1);
+    assert_eq!(
+        lib.db
+            .conn()
+            .query_row("SELECT file_size FROM tracks", [], |r| r.get::<_, u64>(0))?,
+        size
+    );
+    crate::audio::decoder::tests::write_wav(&path, 44100, 0.5);
+    let r = lib.refresh_roots(|_| {})?;
+    assert_eq!(r.updated, 1);
+    assert!(r.elapsed >= std::time::Duration::from_millis(750));
+    Ok(())
+}
+
+#[test]
+fn sinais_reais_cache_capa_temporaria_e_pasta_renomeada() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cfg = AppConfig::from_base_dir(tmp.path().join("dados"));
+    let mut lib = LibraryService::open(&cfg)?;
+    let folder = tmp.path().join("rock");
+    std::fs::create_dir(&folder)?;
+    let path = folder.join("a.wav");
+    crate::audio::decoder::tests::write_wav(&path, 44100, 0.1);
+    let id = lib
+        .scan_directory(tmp.path(), ScanOptions::default(), |_| {})?
+        .root_id;
+    lib.set_monitoring(id, true)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut obs = lib.observe_roots(move || {
+        let _ = tx.try_send(());
+    })?;
+    let own = Excluded::new(&lib);
+    for name in [
+        "library.db",
+        "library.db-wal",
+        "library.db-shm",
+        "library.db.scan-1.lock",
+        "desktop.lock",
+        "desktop.json.tmp",
+        "artwork/1.png",
+    ] {
+        assert!(own.own(&tmp.path().join("dados").join(name)));
+    }
+    std::fs::write(cfg.artwork_cache_dir().join("test"), b"cache")?;
+    let _ = std::fs::metadata(&path)?;
+    assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+    let start = Instant::now();
+    let temp = folder.join("sem-extensao");
+    std::fs::write(&temp, crate::metadata::artwork::test_png(8))?;
+    std::fs::rename(temp, folder.join("cover.png"))?;
+    std::fs::remove_file(&path)?;
+    crate::audio::decoder::tests::write_wav(&path, 44100, 0.2);
+    std::fs::rename(&folder, tmp.path().join("nova"))?;
+    assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok());
+    while let Some(remaining) = obs.next_delay() {
+        if remaining.is_zero() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(remaining);
+    }
+    assert_eq!(obs.take_due(), Some(id));
+    assert_eq!(obs.take_due(), None);
+    let r = lib.refresh_roots(|_| {})?;
+    assert_eq!((r.scanned_files, r.failed, r.added), (1, 0, 1));
+    let count = lib.db.conn().query_row(
+        "SELECT count(*) FROM tracks WHERE is_missing=0 AND artwork_id IS NOT NULL",
+        [],
+        |r| r.get::<_, usize>(0),
+    )?;
+    assert_eq!(count, 1);
+    assert_eq!(obs.next_delay(), None);
+    eprintln!(
+        "eventos {}, uma leitura de faixa, elapsed {:?}",
+        obs.status()[0].events,
+        start.elapsed()
+    );
+    Ok(())
 }

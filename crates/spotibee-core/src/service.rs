@@ -126,10 +126,13 @@ impl LibraryService {
             .optional()?
         {
             cursor = id;
-            let report = self.scan_directory(&path, ScanOptions { prune: false }, |mut p| {
-                p.scanned_files += total.scanned_files;
-                progress(p);
-            });
+            self.ranking.get_mut().take();
+            let report = LibraryScanner::new(&mut self.db, &self.artwork_cache_dir)
+                .automatic()
+                .scan(&path, ScanOptions { prune: false }, |mut p| {
+                    p.scanned_files += total.scanned_files;
+                    progress(p);
+                });
             match report {
                 Ok(r) => {
                     total.scanned_files += r.scanned_files;

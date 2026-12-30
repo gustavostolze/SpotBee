@@ -1,3 +1,4 @@
+mod stability;
 use crate::service::verification::signature;
 use rusqlite::{OptionalExtension, params};
 use std::fs;
@@ -47,6 +48,7 @@ enum PendingAction {
 
 /// Scanner incremental lazy que mantém o SQLite e o índice FTS5 sincronizados com o disco.
 pub struct LibraryScanner<'a> {
+    automatic: bool,
     db: &'a mut Database,
     artwork_cache_dir: &'a Path,
 }
@@ -54,9 +56,15 @@ pub struct LibraryScanner<'a> {
 impl<'a> LibraryScanner<'a> {
     pub fn new(db: &'a mut Database, artwork_cache_dir: &'a Path) -> Self {
         Self {
+            automatic: false,
             db,
             artwork_cache_dir,
         }
+    }
+
+    pub(crate) fn automatic(mut self) -> Self {
+        self.automatic = true;
+        self
     }
 
     /// Executa a varredura incremental de `root_path` com commits em lote e callback opcional de progresso.
@@ -104,6 +112,10 @@ impl<'a> LibraryScanner<'a> {
         };
         let mut batch: Vec<PendingAction> = Vec::with_capacity(BATCH_SIZE);
         let mut folder = FolderArtwork::default();
+        let mut checked_folder = None;
+        if self.automatic {
+            stability::observe(self.db.conn(), &canonical_root)?;
+        }
         self.db.conn().execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS proposed_moves(path TEXT UNIQUE,old_id INTEGER,stamp INTEGER,size INTEGER,partial TEXT,digest TEXT);
              CREATE INDEX IF NOT EXISTS temp.proposed_id ON proposed_moves(old_id);
@@ -135,7 +147,14 @@ impl<'a> LibraryScanner<'a> {
                 current_path: path.to_path_buf(),
             });
 
-            match self.classify_file(root.id, generation, path, &mut folder) {
+            let mut classify = || -> Result<_> {
+                if self.automatic && checked_folder.as_deref() != path.parent() {
+                    stability::cover(self.db.conn(), path)?;
+                    checked_folder = path.parent().map(Path::to_owned);
+                }
+                self.classify_file(root.id, generation, path, &mut folder)
+            };
+            match classify() {
                 Ok(None) => continue,
                 Ok(Some((action, outcome))) => {
                     match outcome {
@@ -215,6 +234,13 @@ impl<'a> LibraryScanner<'a> {
         let mtime_ns = modified_time_ns(&meta);
 
         let existing = find_existing_track_meta(self.db.conn(), path)?;
+        if self.automatic
+            && !existing
+                .as_ref()
+                .is_some_and(|t| t.file_size == file_size && t.mtime_ns == mtime_ns)
+        {
+            stability::audio(self.db.conn(), path, &meta)?;
+        }
         let (existing_id, outcome, hashed_size, content_hash) = if let Some(track) = existing {
             if track.root_id != root_id {
                 return Err(SpotibeeError::InvalidInput(format!(
@@ -284,7 +310,8 @@ impl<'a> LibraryScanner<'a> {
             self.artwork_cache_dir,
             folder,
         )?;
-        if modified_time_ns(&path.metadata()?) != mtime_ns {
+        let end = path.metadata()?;
+        if modified_time_ns(&end) != mtime_ns || end.len() != meta.len() {
             return Err(SpotibeeError::InvalidInput(
                 "Arquivo alterado durante a leitura".into(),
             ));

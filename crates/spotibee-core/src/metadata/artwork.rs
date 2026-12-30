@@ -9,7 +9,7 @@ use crate::db::library_repo::ArtworkRecordInput;
 use crate::error::{Result, SpotibeeError};
 use crate::metadata::hash::hash_bytes;
 
-const EXTERNAL_COVER_NAMES: &[&str] = &[
+pub(crate) const EXTERNAL_COVER_NAMES: &[&str] = &[
     "cover.jpg",
     "cover.jpeg",
     "cover.png",
