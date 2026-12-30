@@ -591,3 +591,9 @@ A estimativa de risco assume entrada de pico unitário após ReplayGain. `Output
 - `text` admite title, artist, album_artist, album, genre, comment, mood, label, grouping, isrc e initial_key. Operadores eq, contains, starts_with, present e absent. Comparações literais ignoram caixa e acentos. Incluir participações, excluir compositores sem crédito de intérprete.
 - `number` admite year, duration_ms, rating em estrelas, plays e bpm. Usar eq, lt, le, gt, ge ou between com dois limites inclusivos. BPM aceita decimais positivos com ponto ou inteiros positivos. Comparar nota na escala original sem arredondar dados legados.
 - `time` usa last_played ou added com before e since em segundos Unix ou last_days e older_days em períodos de 24 h. A ordem padrão é title crescente. Também aceitar artist, album, year, duration_ms, rating, plays, last_played ou added. Opções descending, never_first somente em last_played e limit inteiro positivo.
+
+### 3.5.2 · Avaliação e paginação
+
+`evaluate_smart` fixa a revisão do catálogo e um instante Unix em segundos. Uma captura temporária de IDs por conexão, substituída na próxima avaliação, sem manter transação entre páginas. `smart_page` recusa uma captura substituída ou desatualizada e devolve até 512 itens. A migração 0018 inclui mudanças de tags, créditos e gêneros na revisão.
+
+Filtrar disponíveis, avaliar condições, ordenar com desempate por ID crescente e nulos no final (exceto never_first), limitar a coleção e só então filtrar, reordenar e paginar a visão. Para N dias, usar o intervalo fechado até agora, sem incluir datas futuras. Mais de N dias exige data anterior ao corte. `SmartEvaluation::expired` indica quando reavaliar, inclusive após retrocesso do relógio. As páginas de uma mesma captura usam o instante original.

@@ -1,3 +1,6 @@
+mod evaluation;
+pub use evaluation::SmartEvaluation;
+
 use super::*;
 use crate::model::smart::*;
 #[cfg(test)]

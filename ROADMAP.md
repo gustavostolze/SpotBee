@@ -456,6 +456,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.5.1** Valida regras tipadas e preserva a diferença entre ausências, zero e dados inválidos.
 
+- [x] **3.5.2** Avalia playlists por revisão e instante UTC, limita antes do filtro e pagina os IDs capturados.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

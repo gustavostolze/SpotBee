@@ -35,4 +35,5 @@ pub use service::covers::{CoverMaintenance, CoverReport};
 pub use service::preferences::AudioClient;
 pub use service::presets::{EqAction, EqPreference, EqPreset, PresetKey, PresetPage};
 pub use service::session::{QueueSource, SessionQueue};
+pub use service::smart::SmartEvaluation;
 pub use service::verification::{Reconciliation, VerificationProgress};

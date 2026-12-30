@@ -299,9 +299,54 @@ pub(crate) fn page(
         Collection::Folder(_, path, recursive) => (path.as_str(), *recursive),
         _ => ("", false),
     };
+    read_page(
+        conn,
+        select,
+        params![id, filter, prefix, recursive, limit, offset],
+    )
+}
+
+pub(crate) fn smart_sql(order: Option<TrackOrder>) -> (&'static str, &'static str, i64) {
+    collection_sql!(order,
+        "FROM smart_result sr JOIN tracks t ON t.id=sr.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+         LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+         WHERE ?1=0 AND (?2='' OR matches_filter(?2,t.title,ar.name,al.title))",
+        "sr.position",0)
+}
+
+pub(crate) fn smart_page(
+    conn: &Connection,
+    total: usize,
+    filter: &str,
+    order: Option<TrackOrder>,
+    limit: usize,
+    offset: usize,
+) -> Result<(usize, Vec<LibraryTrack>)> {
+    if filter.is_empty() && order.is_none() {
+        let mut stmt=conn.prepare_cached(concat!("SELECT ",library_columns!(),"
+            FROM smart_result sr JOIN tracks t ON t.id=sr.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
+            LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
+            WHERE sr.position>?1 ORDER BY sr.position LIMIT ?2"))?;
+        let rows = stmt
+            .query_map(params![offset, limit], map_library_track)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        return Ok((total, rows));
+    }
+    read_page(
+        conn,
+        smart_sql(order).0,
+        params![0, filter, "", false, limit, offset],
+    )
+}
+
+fn read_page(
+    conn: &Connection,
+    select: &str,
+    args: impl rusqlite::Params,
+) -> Result<(usize, Vec<LibraryTrack>)> {
     let mut stmt = conn.prepare_cached(select)?;
     let mut count = 0;
-    let mut cursor = stmt.query(params![id, filter, prefix, recursive, limit, offset])?;
+    let mut cursor = stmt.query(args)?;
     let mut rows = Vec::new();
     while let Some(r) = cursor.next()? {
         count = r.get(20)?;
