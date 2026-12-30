@@ -115,8 +115,8 @@ impl AudioWorker {
         let Some(out) = &self.output else {
             return false;
         };
-        let expected =
-            self.status == PlaybackStatus::Playing && out.producer.slots() < out.capacity;
+        let expected = self.status == PlaybackStatus::Playing
+            && (out.producer.slots() < out.capacity || self.transition.is_some());
         if !out.failed()
             && !self
                 .watchdog
@@ -126,6 +126,8 @@ impl AudioWorker {
         }
         self.atomics.set_paused(true);
         out.disable();
+        self.transition = None;
+        self.after_boundary.clear();
         self.preparation.cancel();
         self.atomics.invalidate_play();
         let ms = self.current_position_ms();

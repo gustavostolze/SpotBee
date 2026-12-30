@@ -88,6 +88,13 @@ impl AudioDecoder {
         let track_id = track.id;
         let codec_params = track.codec_params.clone();
         let time_base = codec_params.time_base;
+        if codec_params.codec == CODEC_TYPE_AAC
+            || (codec_params.codec == CODEC_TYPE_MP3 && codec_params.delay.is_none())
+        {
+            tracing::debug!(path=%path.display(),"recorte de atraso e preenchimento indisponível, preservando o PCM decodificado");
+        }
+        // Symphonia 0.5.5 já aplica trim_start e trim_end ao MP3 e Vorbis.
+        // O descarte de seek abaixo só alinha o destino dentro do fluxo.
 
         let sample_rate = codec_params.sample_rate.unwrap_or(44_100);
         let channels = codec_params

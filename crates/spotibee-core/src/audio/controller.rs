@@ -3,6 +3,7 @@ mod preparation;
 mod preparation_tests;
 mod preview;
 mod recovery;
+mod transition;
 
 use super::devices;
 use super::mailbox::{self, Rx, Tx};
@@ -88,6 +89,7 @@ struct SaveAck {
 }
 
 enum QueueRequest {
+    Confirm(Arc<()>, Box<crate::NextOccurrence>),
     Preview(preview::Preview),
     Save(Arc<()>, PlaybackState, Option<i64>, Option<SaveAck>),
     Played(i64),
@@ -318,6 +320,13 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
+                    QueueRequest::Confirm(session, t) => {
+                        if let Err(err) = transition::confirm_memory(&mut queue, &t) {
+                            let _ = output
+                                .send(PlayerCommand::SessionError(Some(session), err.to_string()));
+                        }
+                        continue;
+                    }
                     QueueRequest::Preview(request) => {
                         let result = queue.preview(request.mode).and_then(|target| {
                             let Some(q) = target else { return Ok(None) };
@@ -496,6 +505,27 @@ impl PlayerController {
     ) {
         for request in input {
             let reply = match request {
+                QueueRequest::Confirm(session, t) => {
+                    let result = source
+                        .as_mut()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|q| {
+                            if !q.next(t.repeat_mode, false)?
+                                || q.index != t.index
+                                || q.current()?.active_id != t.active_id
+                            {
+                                return Err(SpotibeeError::Queue(
+                                    "ocorrência entregue diverge da fila".into(),
+                                ));
+                            }
+                            Ok(())
+                        });
+                    if let Err(e) = result {
+                        let _ =
+                            output.send(PlayerCommand::SessionError(Some(session), e.to_string()));
+                    }
+                    continue;
+                }
                 QueueRequest::Preview(request) => {
                     let result = source
                         .as_ref()
@@ -787,6 +817,9 @@ struct AudioWorker {
     recovery: Option<recovery::Recovery>,
     watchdog: recovery::Watchdog,
     opening: Arc<std::sync::atomic::AtomicBool>,
+    transition: Option<transition::Transition>,
+    after_boundary: std::collections::VecDeque<PlayerCommand>,
+    tail_finished: bool,
     preparation: preparation::Preparation,
     decoder: Option<AudioDecoder>,
     converter: Option<PcmConverter>,
@@ -824,6 +857,9 @@ impl AudioWorker {
             recovery: None,
             watchdog: Default::default(),
             opening: Arc::default(),
+            transition: None,
+            after_boundary: Default::default(),
+            tail_finished: false,
             preparation: Default::default(),
             decoder: None,
             converter: None,
@@ -847,6 +883,7 @@ impl AudioWorker {
                 self.stop_playback(false);
                 return;
             }
+            self.synchronize_transition();
             if self.watch_output(Instant::now()) {
                 on_processed();
             }
@@ -920,6 +957,9 @@ impl AudioWorker {
             self.running = false;
             return;
         }
+        let Some(cmd) = self.before_command(cmd) else {
+            return;
+        };
         if let PlayerCommand::Resume(epoch) | PlayerCommand::TogglePause(epoch) = &cmd {
             if *epoch != self.atomics.epoch() {
                 return;
@@ -1384,6 +1424,7 @@ impl AudioWorker {
         self.raw_buf.clear();
         self.pcm_buf.clear();
         self.pcm_offset = 0;
+        self.tail_finished = false;
         self.decoder_eof = false;
         self.seeked_to_end = false;
         self.restored_seek = None;
@@ -1396,22 +1437,8 @@ impl AudioWorker {
             return;
         };
 
-        let prepared = self.preparation.take().filter(|p| {
-            initial_seek_ms == 0
-                && p.target.session == self.session_id
-                && p.target.track == track
-                && self.queue.current_index() == Some(p.target.index)
-                && p.target.active_id == self.queue.active_id
-        });
-        let mut initial = None;
-        let opened = match prepared {
-            Some(p) => {
-                initial = Some((p.samples, p.end));
-                Ok(p.decoder)
-            }
-            None => AudioDecoder::open(&track.path, track.duration_ms),
-        };
-        let mut decoder = match opened {
+        self.preparation.cancel();
+        let mut decoder = match AudioDecoder::open(&track.path, track.duration_ms) {
             Ok(d) => d,
             Err(err) => {
                 warn!(path=%track.path.display(),error=%err,"falha ao abrir faixa");
@@ -1447,7 +1474,7 @@ impl AudioWorker {
             None => return,
         };
 
-        let mut converter = match PcmConverter::for_output(spec, out_rate, out_channels) {
+        let converter = match PcmConverter::for_output(spec, out_rate, out_channels) {
             Ok(c) => c,
             Err(err) => return self.change_track(Err(err)),
         };
@@ -1460,16 +1487,9 @@ impl AudioWorker {
         self.raw_buf.clear();
         self.pcm_buf.clear();
         self.pcm_offset = 0;
+        self.tail_finished = false;
         self.decoder_eof = false;
 
-        if let Some((samples, end)) = initial {
-            converter.process(&samples, &mut self.pcm_buf);
-            if end {
-                converter.finish(&mut self.pcm_buf);
-                self.decoder_eof = true;
-                self.atomics.drain();
-            }
-        }
         let actual_ms = if initial_seek_ms > 0 {
             match decoder.seek_ms(initial_seek_ms) {
                 Ok(actual) => actual,
@@ -1570,6 +1590,7 @@ impl AudioWorker {
                 self.raw_buf.clear();
                 self.pcm_buf.clear();
                 self.pcm_offset = 0;
+                self.tail_finished = false;
                 self.decoder_eof = false;
 
                 let frames = actual_ms
@@ -1587,7 +1608,13 @@ impl AudioWorker {
     }
 
     fn pump_audio(&mut self) {
-        self.prepare_next();
+        self.synchronize_transition();
+        if self.status != PlaybackStatus::Playing || self.decoder.is_none() {
+            return;
+        }
+        if self.transition.is_none() && (!self.tail_finished || self.preparation.pending()) {
+            self.prepare_next();
+        }
         // 1. Se há amostras PCM pendentes, empurra para o ring buffer lock-free.
         if self.pcm_offset < self.pcm_buf.len() {
             let pushed = self.push_pending_to_ring();
@@ -1601,19 +1628,9 @@ impl AudioWorker {
             self.pcm_offset = 0;
         }
 
-        // 2. Se o decoder chegou ao fim, aguarda o ring buffer esvaziar e avança a fila.
+        // 2. EOF é o fim da leitura. A saída ainda pode conter PCM de A.
         if self.decoder_eof {
-            let ring_empty = self
-                .output
-                .as_ref()
-                .map(|o| o.producer.slots() == o.capacity)
-                .unwrap_or(true);
-
-            if ring_empty && self.navigation.as_ref().is_none_or(|nav| nav.pending == 0) {
-                self.navigate(Step::Next(false));
-            } else {
-                thread::sleep(Duration::from_millis(RING_WAIT_MS));
-            }
+            self.finish_or_transition();
             return;
         }
 
@@ -1643,10 +1660,6 @@ impl AudioWorker {
                 if let Some(nav) = &mut self.navigation {
                     nav.failed = 0;
                 }
-                if let Some(converter) = self.converter.as_mut() {
-                    converter.finish(&mut self.pcm_buf);
-                }
-                self.atomics.drain();
                 self.decoder_eof = true;
             }
             Err(err) => {
@@ -1709,7 +1722,8 @@ impl AudioWorker {
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
-        self.preparation.cancel();
+        self.cancel_transition();
+        self.after_boundary.clear();
         self.recovery = None;
         self.watchdog = Default::default();
         self.atomics.set_paused(true);
@@ -1721,6 +1735,7 @@ impl AudioWorker {
         self.raw_buf.clear();
         self.pcm_buf.clear();
         self.pcm_offset = 0;
+        self.tail_finished = false;
         self.decoder_eof = false;
         self.set_status(PlaybackStatus::Stopped);
 
@@ -2196,3 +2211,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod transition_tests;

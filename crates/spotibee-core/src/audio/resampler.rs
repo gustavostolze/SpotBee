@@ -59,6 +59,7 @@ impl Filter {
 
 /// Conversão em blocos. A posição do próximo centro de convolução é
 /// mantida como fração inteira, sem acumular arredondamentos por pacote.
+#[derive(Clone)]
 pub struct PcmConverter {
     src_rate: u32,
     dst_rate: u32,
@@ -66,7 +67,7 @@ pub struct PcmConverter {
     dst_channels: usize,
     layout: Option<Channels>,
     matrix: Vec<[f32; 2]>,
-    filter: Option<Filter>,
+    filter: Option<std::sync::Arc<Filter>>,
     history: Vec<f32>,
     phase: u64,
     input_frames: u64,
@@ -99,7 +100,8 @@ impl PcmConverter {
             dst_channels: usize::from(dst_channels.max(1)),
             layout: None,
             matrix: Vec::new(),
-            filter: (src_rate != dst_rate).then(|| Filter::new(src_rate, dst_rate)),
+            filter: (src_rate != dst_rate)
+                .then(|| std::sync::Arc::new(Filter::new(src_rate, dst_rate))),
             history: Vec::new(),
             phase: 0,
             input_frames: 0,
@@ -207,6 +209,10 @@ impl PcmConverter {
     /// Fronteira acumulada, arredondando empates para cima.
     pub fn boundary(&self) -> u64 {
         ((self.duration_units() + Self::UNIT / 2) / Self::UNIT) as u64
+    }
+
+    pub(super) fn pending_frames(&self) -> usize {
+        self.boundary().saturating_sub(self.output_frames) as usize
     }
 
     /// Só no fim natural. Seek e Stop descartam o histórico.

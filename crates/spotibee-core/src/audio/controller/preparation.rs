@@ -120,6 +120,10 @@ pub(super) struct Preparation {
 }
 
 impl Preparation {
+    pub fn pending(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub fn cancel(&mut self) {
         self.task = None;
         self.checked = None;
@@ -127,9 +131,9 @@ impl Preparation {
     }
 
     pub fn take(&mut self) -> Option<Prepared> {
-        let prepared = self.checked.take();
+        let prepared = self.checked.take()?;
         self.cancel();
-        prepared
+        Some(prepared)
     }
 
     #[cfg(test)]
