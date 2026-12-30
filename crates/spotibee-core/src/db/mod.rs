@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use tracing::debug;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::error::Result;
 
@@ -49,7 +50,44 @@ impl Database {
     }
 }
 
+pub(crate) fn fold(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase();
+    }
+    value
+        .nfd()
+        .filter(|&ch| !is_combining_mark(ch))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn register_search(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("matches_filter", -1, flags, |ctx| {
+        let query = ctx.get_or_create_aux(0, |v| v.as_str().map(fold))?;
+        let mut fields = String::new();
+        for i in 1..ctx.len() {
+            if let Ok(value) = ctx.get_raw(i).as_str() {
+                if !fields.is_empty() {
+                    fields.push(' ');
+                }
+                if value.is_ascii() {
+                    let start = fields.len();
+                    fields.push_str(value);
+                    fields[start..].make_ascii_lowercase();
+                } else {
+                    fields.push_str(&fold(value));
+                }
+            }
+        }
+        Ok(query.split_whitespace().all(|term| fields.contains(term)))
+    })?;
+    Ok(())
+}
+
 fn configure_pragmas(conn: &Connection, in_memory: bool) -> Result<()> {
+    register_search(conn)?;
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;

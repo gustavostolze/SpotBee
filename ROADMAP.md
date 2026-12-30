@@ -420,6 +420,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.0.4** Reparo de capas sob demanda e manutenção explícita. R07 corrigido. Formatação, Clippy e 134 testes aprovados.
 
+- [x] **3.0.5** Busca sem distinção de caixa e acentos, filtros locais por título, artista e álbum e contagem em páginas vazias. R08 e R09 corrigidos. Formatação, Clippy e 137 testes aprovados.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

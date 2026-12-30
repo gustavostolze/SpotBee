@@ -22,3 +22,4 @@ walkdir.workspace = true
 
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 tempfile.workspace = true
+unicode-normalization = "0.1"

@@ -81,6 +81,7 @@ pub struct ScanReport {
 pub enum Collection {
     #[default]
     Tracks,
+    LocalTracks,
     Artist(i64),
     Album(i64),
     Playlist(i64),

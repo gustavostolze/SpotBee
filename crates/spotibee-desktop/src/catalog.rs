@@ -156,6 +156,9 @@ pub struct View {
 
 impl View {
     pub fn ordered_source(&self) -> Collection {
+        if self.local && self.source == Collection::Tracks && !self.query.trim().is_empty() {
+            return Collection::LocalTracks.ordered(self.order);
+        }
         self.source.ordered(self.order)
     }
 
@@ -168,7 +171,9 @@ impl View {
                 Collection::RecentlyPlayed => SortKey::LastPlayed,
                 Collection::TopTracks => SortKey::Plays,
                 Collection::Favorites => SortKey::Added,
-                Collection::Tracks if self.query.chars().any(char::is_alphanumeric) => {
+                Collection::Tracks
+                    if !self.local && self.query.chars().any(char::is_alphanumeric) =>
+                {
                     SortKey::Relevance
                 }
                 _ => SortKey::Title,

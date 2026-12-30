@@ -476,3 +476,9 @@ A escrita revalida o conjunto na transação. Para remover da playlist, cada oco
 A thread de imagens chama `ensure_cover` antes de carregar a textura. A migração 0014 indexa fontes por capa. A manutenção em páginas de 128 também está disponível em `covers verify|repair|clear`. Cada cópia é conferida pelo BLAKE3. Os reparos concorrentes são serializados por grupo de hashes no processo. O desktop mantém o intervalo de 30 s entre falhas e permite nova tentativa após atualização.
 
 Os originais de playlist são permanentes em `playlist-originals` junto ao catálogo. O reparo e a limpeza promovem as cópias legadas recuperáveis. Sem fonte confirmada, a limpeza preserva o arquivo. Gravações usam temporário no diretório de destino, sincronização e publicação atômica com tempfile. O core reutiliza image para validar JPEG, PNG e WebP com limites de 32 MiB para entrada e alocação do decodificador e 8192 pixels por eixo. O limite do Lofty também se aplica às imagens embutidas. Uma imagem incompatível pode exigir substituição manual.
+
+### 3.0.5 · Pesquisa e paginação
+
+O core usa unicode-normalization para decomposição canônica antes de remover marcas combinantes na comparação. Os resultados mantêm a grafia original. Ctrl+K usa FTS5 para músicas e permite alternar entre artistas, álbuns e playlists. Ctrl+F na coleção usa os termos literais separados por espaço em título, artista exibido e álbum, ou no nome de uma entidade. Apóstrofos, % e _ são literais. A fila captura o mesmo predicado e desempate.
+
+As consultas de coleção projetam IDs e posições antes de carregar os metadados da página. A contagem reflete todos os resultados mesmo com limite zero ou fim ultrapassado. A busca em uma playlist continua linear dentro da lista. Em release, 128 linhas com filtro em 100 mil ocorrências levaram 96,8 ms na primeira página e 90,3 ms no deslocamento 99.870.

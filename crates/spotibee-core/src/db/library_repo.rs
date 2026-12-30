@@ -464,18 +464,9 @@ pub fn reconcile_missing(
 
 pub fn list_tracks(conn: &Connection, filter: &ListTracksFilter) -> Result<Vec<TrackSummary>> {
     let limit = if filter.limit == 0 { 50 } else { filter.limit };
-    let artist_like = filter
-        .artist
-        .as_deref()
-        .map(|s| format!("%{}%", normalize_key(s)));
-    let album_like = filter
-        .album
-        .as_deref()
-        .map(|s| format!("%{}%", normalize_key(s)));
-    let genre_like = filter
-        .genre
-        .as_deref()
-        .map(|s| format!("%{}%", normalize_key(s)));
+    let artist_like = filter.artist.as_deref().map(normalize_key);
+    let album_like = filter.album.as_deref().map(normalize_key);
+    let genre_like = filter.genre.as_deref().map(normalize_key);
 
     let mut stmt = conn.prepare(
         "SELECT
@@ -488,20 +479,20 @@ pub fn list_tracks(conn: &Connection, filter: &ListTracksFilter) -> Result<Vec<T
            AND (?2 IS NULL OR EXISTS (
                 SELECT 1 FROM track_artists ta
                 JOIN artists a2 ON a2.id = ta.artist_id
-                WHERE ta.track_id = t.id AND a2.normalized_name LIKE ?2
+                WHERE ta.track_id = t.id AND matches_filter(?2,a2.name)
            ))
-           AND (?3 IS NULL OR LOWER(COALESCE(al.title, '')) LIKE ?3)
+           AND (?3 IS NULL OR matches_filter(?3,al.title))
            AND (?4 IS NULL OR EXISTS (
                 SELECT 1 FROM track_genres tg
                 JOIN genres g ON g.id = tg.genre_id
-                WHERE tg.track_id = t.id AND g.normalized_name LIKE ?4
+                WHERE tg.track_id = t.id AND matches_filter(?4,g.name)
            ))
          ORDER BY
             COALESCE(ar.sort_name, ar.name, '') COLLATE NOCASE ASC,
             COALESCE(al.sort_title, al.title, '') COLLATE NOCASE ASC,
             t.disc_number ASC,
             COALESCE(t.track_number, 999999) ASC,
-            t.title COLLATE NOCASE ASC
+            t.title COLLATE NOCASE ASC,t.id
          LIMIT ?5 OFFSET ?6",
     )?;
 
@@ -1180,7 +1171,8 @@ pub(crate) fn map_track_summary(row: &Row<'_>) -> rusqlite::Result<TrackSummary>
 }
 
 pub(crate) fn build_fts_query(raw: &str) -> String {
-    raw.split(|c: char| !c.is_alphanumeric())
+    super::fold(raw)
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(|token| format!("\"{token}\"*"))
         .collect::<Vec<_>>()

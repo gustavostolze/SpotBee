@@ -393,7 +393,7 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        if local {
+        if local && !self.catalog.view.global {
             self.catalog.view.local = true;
         }
         let local_only = self.catalog.view.local
