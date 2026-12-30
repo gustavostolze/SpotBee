@@ -559,7 +559,18 @@ mod tests {
         let mut selected = crate::Selection::new(400, 254..258);
         selected.toggle(255);
         selected.toggle(2);
-        let mut q = ActiveQueue::prepare(catalog(400), Some(""), 0, 1).unwrap();
+        let db = catalog(400);
+        crate::service::batch::freeze(
+            db.conn(),
+            &crate::Batch {
+                source: crate::Collection::Tracks,
+                query: String::new(),
+                selection: selected.clone(),
+            },
+            crate::service::batch::revision(db.conn()).unwrap(),
+        )
+        .unwrap();
+        let mut q = ActiveQueue::prepare(db, Some(""), 0, 1).unwrap();
         q.insert_collection(&crate::Collection::Tracks, "", Some(&selected), true)
             .unwrap();
         assert_eq!(

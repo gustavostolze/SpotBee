@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Freeze(Box<spotibee_core::Batch>, spotibee_core::ViewRevision),
     Home(crate::home::Task),
     Remember(Option<i64>, Option<TrackOrder>),
     Rate(i64, Option<u8>),
@@ -45,6 +46,8 @@ enum Reply {
 
 #[derive(Default)]
 struct Page {
+    revision: Option<spotibee_core::ViewRevision>,
+    projection: spotibee_core::Selection,
     order: Option<TrackOrder>,
     header: Option<(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)>,
     count: usize,
@@ -228,6 +231,13 @@ impl Catalog {
                 };
                 for request in input {
                     match request {
+                        Request::Freeze(batch, revision) => {
+                            if !batch.selection.valid_for(revision)
+                                && let Err(e) = library.freeze_batch(&batch, revision)
+                            {
+                                send(Reply::Warning(e.to_string()));
+                            }
+                        }
                         Request::Home(task) => send(Reply::Home(task.run(&library))),
                         Request::Remember(id, order) => {
                             if let Err(error) = library.save_playlist_order(id, order) {
@@ -262,14 +272,22 @@ impl Catalog {
                             offset,
                             count,
                         } => {
-                            let result = Page::read(
-                                &library,
-                                &query,
-                                directory.as_ref(),
-                                &source,
-                                offset,
-                                count,
-                            );
+                            let result = library.view_revision().and_then(|revision| {
+                                let mut page = Page::read(
+                                    &library,
+                                    &query,
+                                    directory.as_ref(),
+                                    &source,
+                                    offset,
+                                    count,
+                                )?;
+                                if directory.is_none() && revision == library.view_revision()? {
+                                    page.revision = Some(revision);
+                                    page.projection =
+                                        spotibee_core::Selection::new(page.count, 0..0);
+                                }
+                                Ok(page)
+                            });
                             let prepare = directory.is_none()
                                 && source == Collection::Tracks
                                 && offset == 0
@@ -335,27 +353,49 @@ impl Catalog {
         self.last_click = None;
     }
 
+    fn range(&self, range: Range<usize>) -> spotibee_core::Selection {
+        if self.page.projection.total() == self.count() {
+            self.page.projection.range(range)
+        } else {
+            spotibee_core::Selection::new(self.count(), range)
+        }
+    }
+
+    fn freeze(&mut self) {
+        if let Some(revision) = self.page.revision
+            && !self.view.selection.valid_for(revision)
+        {
+            self.send(Request::Freeze(self.batch(), revision));
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.clear_selection();
+        self.view.selection = self.range(0..self.count());
+        self.view.anchor = Some(0);
+        self.freeze();
+    }
+
     pub fn select(
         &mut self,
         index: usize,
         track: spotibee_core::TrackSummary,
         modifiers: egui::Modifiers,
     ) {
-        let count = self.count();
         if modifiers.shift {
             let anchor = *self.view.anchor.get_or_insert(index);
-            self.view.selection =
-                spotibee_core::Selection::new(count, anchor.min(index)..anchor.max(index) + 1);
+            self.view.selection = self.range(anchor.min(index)..anchor.max(index) + 1);
         } else if modifiers.ctrl {
             if self.view.selection.count() == 0 {
-                self.view.selection = spotibee_core::Selection::new(count, 0..0);
+                self.view.selection = self.range(0..0);
             }
             self.view.selection.toggle(index);
             self.view.anchor = Some(index);
         } else {
-            self.view.selection = spotibee_core::Selection::new(count, index..index + 1);
+            self.view.selection = self.range(index..index + 1);
             self.view.anchor = Some(index);
         }
+        self.freeze();
         self.view.selected = self
             .view
             .selection
@@ -611,6 +651,7 @@ impl Catalog {
                                     self.view.title = info.name.clone();
                                 }
                                 if self.view.order != page.order
+                                    || self.page.revision != page.revision
                                     || (self.view.selection.count() > 0
                                         && self.view.selection.total() != page.count)
                                 {
@@ -663,6 +704,25 @@ impl Catalog {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_a_envia_prova_antes_do_lote_e_preserva_excecoes() {
+        let lib = LibraryService::open_in_memory(Default::default()).unwrap();
+        let (tx, requests) = mpsc::channel();
+        let mut catalog = Catalog::connect(tx, mpsc::channel().1);
+        catalog.page = Page {
+            count: 100000,
+            revision: Some(lib.view_revision().unwrap()),
+            projection: spotibee_core::Selection::new(100000, 0..0),
+            ..Default::default()
+        };
+        catalog.select_all();
+        catalog.view.selection.toggle(0);
+        assert_eq!(catalog.batch().selection.first(), Some(1));
+        assert!(
+            matches!(requests.try_recv(),Ok(Request::Freeze(batch,_)) if batch.selection.count()==100000)
+        );
+    }
 
     #[test]
     fn descarta_busca_obsoleta_e_consulta_apenas_o_ultimo_texto() {

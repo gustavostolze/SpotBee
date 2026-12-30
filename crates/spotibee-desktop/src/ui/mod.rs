@@ -501,9 +501,7 @@ impl App {
             && !ui.ctx().egui_is_using_pointer()
         {
             if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
-                self.catalog.clear_selection();
-                self.catalog.view.selection = spotibee_core::Selection::new(count, 0..count);
-                self.catalog.view.anchor = Some(0);
+                self.catalog.select_all();
             } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.catalog.clear_selection();
             }

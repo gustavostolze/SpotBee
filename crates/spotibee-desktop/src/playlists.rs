@@ -40,20 +40,8 @@ impl Task {
                 return Ok(Update::Applied);
             }
             Self::Enqueue(batch, next) => {
-                let index = batch.selection.first().ok_or_else(|| {
-                    spotibee_core::SpotibeeError::InvalidInput("Seleção vazia".into())
-                })?;
-                let rows = if batch.source == spotibee_core::Collection::Tracks {
-                    library.track_page(&batch.query, 1, index)?
-                } else {
-                    library
-                        .collection_page(&batch.source, &batch.query, 1, index)?
-                        .1
-                };
-                let first = rows.into_iter().next().ok_or_else(|| {
-                    spotibee_core::SpotibeeError::NotFound("Seleção alterada".into())
-                })?;
-                return Ok(Update::Queue(Box::new((*batch, first.track, next))));
+                let first = library.first_in_batch(&batch)?;
+                return Ok(Update::Queue(Box::new((*batch, first, next))));
             }
             Self::Edit(id, name, description, cover) => {
                 library.edit_playlist(id, &name, &description, &cover)?

@@ -58,6 +58,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 12,
         sql: include_str!("../../migrations/0012_verification.sql"),
     },
+    Migration {
+        version: 13,
+        sql: include_str!("../../migrations/0013_selection.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.
