@@ -87,6 +87,9 @@ impl Player {
     }
 
     pub fn poll(&mut self, ctx: &Context, catalog: &mut Catalog) {
+        if let Some(eq) = catalog.eq.take() {
+            self.command(self.controller.set_equalizer(eq));
+        }
         if let Some(mode) = catalog.gain.take() {
             self.command(self.controller.set_replay_gain(mode));
         }

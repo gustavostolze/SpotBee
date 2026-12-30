@@ -59,6 +59,11 @@ enum MoveAction {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Presets compartilhados e curva local da CLI.
+    Eq {
+        #[command(subcommand)]
+        action: Option<commands::eq::Action>,
+    },
     /// Consulta ou salva o modo de ReplayGain da CLI (off, track, album).
     Replaygain {
         mode: Option<GainMode>,
@@ -147,6 +152,7 @@ fn main() -> Result<()> {
     let mut library = LibraryService::open(&config)?;
 
     match cli.command {
+        Commands::Eq { action } => commands::eq::run(&library, action),
         Commands::Outputs => player_ui::list_outputs(),
         Commands::Replaygain { mode, track } => {
             let mode = if let Some(mode) = mode {

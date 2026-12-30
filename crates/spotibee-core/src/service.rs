@@ -3,6 +3,7 @@ pub mod covers;
 pub(crate) mod gain;
 mod home;
 pub mod preferences;
+pub(crate) mod presets;
 pub mod session;
 pub mod verification;
 

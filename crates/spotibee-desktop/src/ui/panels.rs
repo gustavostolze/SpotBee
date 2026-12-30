@@ -328,6 +328,60 @@ impl App {
                     ui.label(report.to_string());
                 }
             });
+            ui.menu_button("Equalizador", |ui| {
+                use spotibee_core::EqAction;
+                ui.set_max_width(300.);
+                let state = self.player.controller.equalizer();
+                let offset = self.catalog.preset_offset;
+                let mut choice = None;
+                if ui
+                    .button(if state.requested.enabled {
+                        "Desligar"
+                    } else {
+                        "Ligar"
+                    })
+                    .clicked()
+                {
+                    choice = Some(EqAction::Enabled(!state.requested.enabled));
+                }
+                if ui.button("Restaurar Plano").clicked() {
+                    choice = Some(EqAction::Flat);
+                }
+                eframe::egui::ScrollArea::vertical()
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        for preset in &self.catalog.presets.items {
+                            if ui.button(&preset.name).clicked() {
+                                choice = Some(EqAction::Select(preset.key));
+                            }
+                        }
+                    });
+                if self.catalog.presets.invalid > 0 {
+                    ui.label("Há presets inválidos ou incompatíveis.");
+                }
+                ui.horizontal(|ui| {
+                    if offset > 0 && ui.button("Anterior").clicked() {
+                        self.catalog.equalizer(None, offset.saturating_sub(100));
+                    }
+                    if ui.button("Atualizar").clicked() {
+                        self.catalog.equalizer(None, offset);
+                    }
+                    if self.catalog.presets.more && ui.button("Próxima").clicked() {
+                        self.catalog.equalizer(None, offset + 100);
+                    }
+                });
+                if choice.is_some() {
+                    self.catalog.equalizer(choice, offset);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(&self.catalog.eq_label);
+                ui.label(state.describe(self.player.snapshot.volume));
+                ui.label(format!(
+                    "{} amostras limitadas",
+                    self.player.controller.output_metrics().clipped_samples
+                ));
+            });
             ui.checkbox(&mut self.panels.reduced, "Reduzir movimento");
             ui.checkbox(
                 &mut self.panels.close_to_tray,

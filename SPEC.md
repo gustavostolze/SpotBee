@@ -570,3 +570,11 @@ Os filtros mantêm estados e coeficientes em f64 e verificam estabilidade pelo c
 `PlayerController::set_equalizer` recebe a configuração inteira. Uma alteração entra no primeiro trecho editável, sem limpar o anel. O produtor aquece o segundo conjunto com os últimos 20 ms de entrada após ReplayGain, limitados a 65536 amostras em frames completos. Mistura as saídas com pesos lineares complementares em 20 ms e guarda só o próximo alvo mais recente. O relógio de `equalizer()` distingue configuração solicitada, ativa, em transição e frames enfileirados antes da troca.
 
 A pausa congela o avanço. Na preparação de outra ocorrência os filtros e o histórico avançam em cópia e só substituem o estado corrente na confirmação. Salto, navegação descontínua, reabertura de saída e parada descartam a memória anterior. Nunca prolongar a faixa para completar a rampa.
+
+### 3.4.3 · Presets e saturação
+
+A migração 0017 guarda presets compartilhados com ID estável, revisão e formato 1 (pré-ganho e dez decimais por frequência crescente). Cada cliente mantém a própria cópia da curva e o estado ligado. Renomear acompanha o ID, salvar uma edição ou excluir em outro cliente mantém a cópia como personalizada. Escritas em formato desconhecido e edições obsoletas são recusadas. Plano é imutável. Desligar conserva a curva.
+
+Na CLI, `eq set 62 3` e `eq set pre -4` ajustam a curva. `eq create "Fone de casa"` cria uma cópia. `eq list` mostra ID e revisão usados por `select`, `duplicate`, `rename`, `save` e `delete`. Usar `eq flat`, `eq on`, `eq off`, `eq status --rate 32000` e, no player interativo, `e` para recarregar. Desktop F10 → Equalizador permite aplicar presets, atualizar, ligar, desligar e restaurar Plano.
+
+A estimativa de risco assume entrada de pico unitário após ReplayGain. `OutputMetrics::clipped_samples` conta por controlador as amostras efetivamente limitadas após o volume, inclusive em modo neutro. O callback acumula localmente e publica por incremento atômico se houver ultrapassagens.

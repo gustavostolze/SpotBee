@@ -147,3 +147,33 @@ fn custo_eq_estavel() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn margem_exemplo_apos_volume() -> Result<()> {
+    let curve = EqCurve::new(-8., [0.; 10])?
+        .band(1000, 6.)?
+        .band(2000, 6.)?;
+    let settings = EqSettings {
+        enabled: true,
+        curve,
+    };
+    assert!(!settings.describe(48000, 1.)?.contains("risco"));
+    assert!(settings.describe(48000, 1.5)?.contains("risco"));
+    assert!(
+        settings
+            .describe(32000, 1.)?
+            .contains("16000 Hz indisponível")
+    );
+    let mut filter = build(48000, curve)?;
+    let mut peak = 0f32;
+    for i in 0..4800 {
+        let mut pcm = [0.8 * (std::f32::consts::TAU * (i % 48) as f32 / 48.).sin(); 2];
+        filter.process(&mut pcm)?;
+        if i > 2400 {
+            peak = peak.max(pcm[0].abs());
+        }
+    }
+    assert!((peak - 0.723).abs() < 0.002);
+    assert!(peak * 1.5 > 1.);
+    Ok(())
+}

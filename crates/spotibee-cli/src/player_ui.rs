@@ -68,7 +68,7 @@ pub fn run_player_loop(
 
     if is_tty {
         println!(
-            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [g] ReplayGain  [o] Saída  [d] Padrão  [t] Tentar novamente  [q] Sair\r"
+            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [g] ReplayGain  [e] Recarregar EQ  [o] Saída  [d] Padrão  [t] Tentar novamente  [q] Sair\r"
         );
     }
 
@@ -138,6 +138,14 @@ pub fn run_player_loop(
             if report.selected != spotibee_core::GainMode::Off || report.moving {
                 line.push_str(&format!(" · {report}"));
             }
+            let eq = controller.equalizer();
+            let clipped = controller.output_metrics().clipped_samples;
+            if eq.requested.enabled || eq.active.enabled || eq.target.is_some() || clipped > 0 {
+                line.push_str(&format!(
+                    " · {} · {clipped} amostras limitadas",
+                    eq.describe(snap.volume)
+                ));
+            }
             if line != last_rendered {
                 let _ = write!(io::stdout(), "\r{line}\x1b[K");
                 let _ = io::stdout().flush();
@@ -176,6 +184,13 @@ pub fn run_player_loop(
                     continue;
                 }
                 match key.code {
+                    KeyCode::Char('e') => match queue.eq_preference() {
+                        Ok(pref) => {
+                            controller.set_equalizer(pref.settings)?;
+                            println!("\r{}", pref.label());
+                        }
+                        Err(err) => eprintln!("{err}"),
+                    },
                     KeyCode::Char('g') => {
                         use spotibee_core::GainMode::*;
                         let next = match controller.replay_gain().selected {

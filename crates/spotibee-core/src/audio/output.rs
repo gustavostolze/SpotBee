@@ -20,6 +20,7 @@ pub struct OutputMetrics {
     pub underruns: u64,
     pub missing_frames: u64,
     pub stream_errors: u64,
+    pub clipped_samples: u64,
 }
 
 /// Estado atômico lock-free compartilhado com o callback real-time do `cpal`.
@@ -39,6 +40,7 @@ pub struct SharedAudioAtomics {
     underruns: AtomicU64,
     missing_frames: AtomicU64,
     stream_errors: AtomicU64,
+    clipped_samples: AtomicU64,
     draining: AtomicBool,
     started: AtomicBool,
     played_frames: AtomicU64,
@@ -60,6 +62,7 @@ impl SharedAudioAtomics {
             underruns: AtomicU64::new(0),
             missing_frames: AtomicU64::new(0),
             stream_errors: AtomicU64::new(0),
+            clipped_samples: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             started: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
@@ -88,6 +91,7 @@ impl SharedAudioAtomics {
             underruns: self.underruns.load(Ordering::Relaxed),
             missing_frames: self.missing_frames.load(Ordering::Relaxed),
             stream_errors: self.stream_errors.load(Ordering::Relaxed),
+            clipped_samples: self.clipped_samples.load(Ordering::Relaxed),
         }
     }
 
@@ -373,6 +377,7 @@ pub(super) fn write_audio_callback<T>(
     let volume = atomics.volume();
     let needed = output.len();
     let mut written = 0usize;
+    let mut clipped = 0u32;
     for _ in 0..2 {
         let frames = consumer.active.slots().min(needed - written) / channels;
         if frames > 0
@@ -380,10 +385,14 @@ pub(super) fn write_audio_callback<T>(
         {
             let (first, second) = chunk.as_slices();
             for samples in [first, second] {
-                for &sample in samples {
-                    output[written] = T::from_sample((sample * volume).clamp(-1., 1.));
-                    written += 1;
+                let end = written + samples.len();
+                for (&sample, dest) in samples.iter().zip(&mut output[written..end]) {
+                    let value = sample * volume;
+                    let limited = value.clamp(-1., 1.);
+                    clipped += u32::from(limited != value);
+                    *dest = T::from_sample(limited);
                 }
+                written = end;
             }
             chunk.commit_all();
             atomics.started.store(true, Ordering::Relaxed);
@@ -397,6 +406,11 @@ pub(super) fn write_audio_callback<T>(
         }
     }
     atomics.writing.store(false, Ordering::SeqCst);
+    if clipped > 0 {
+        atomics
+            .clipped_samples
+            .fetch_add(u64::from(clipped), Ordering::Relaxed);
+    }
     if written < needed {
         output[written..].fill(silence);
     }
@@ -547,6 +561,7 @@ mod simulation {
                 media_frames: 896,
                 underruns: 1,
                 missing_frames: 96,
+                clipped_samples: 0,
                 stream_errors: 1
             }
         );
@@ -572,6 +587,11 @@ mod simulation {
         assert_eq!(b.tick::<i16>(1), [i16::MIN, i16::MAX]);
         assert_eq!(b.tick::<u16>(1), [0, u16::MAX]);
         assert_eq!(b.tick::<f32>(1), [-1., 1.]);
+        assert_eq!(b.clock.metrics().clipped_samples, 6);
+        b.clock.set_volume(1.5);
+        b.feed(1, 0.723);
+        assert_eq!(b.tick::<f32>(1), [1., 1.]);
+        assert_eq!(b.clock.metrics().clipped_samples, 8);
     }
 }
 

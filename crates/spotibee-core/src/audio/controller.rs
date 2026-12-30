@@ -1657,6 +1657,7 @@ impl AudioWorker {
         self.atomics.set_paused(true);
         self.decoder = None;
         self.output = None;
+        self.reset_eq();
         self.atomics.clear_flush();
         self.converter = None;
         self.pcm_buf.clear();

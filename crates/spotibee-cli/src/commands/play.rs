@@ -26,12 +26,18 @@ pub fn run(
             eprintln!("{err} Usando ReplayGain desligado.");
             spotibee_core::GainMode::Off
         });
+    let eq = library
+        .eq_preference(spotibee_core::AudioClient::Cli)
+        .unwrap_or_else(|err| {
+            eprintln!("{err} Usando EQ desligado.");
+            Default::default()
+        });
     let queue = library.capture_queue(source)?;
     let state = queue.state();
     let volume = volume_pct
         .map(|v| f32::from(v.min(150)) / 100.)
         .unwrap_or(state.volume.min(1.5));
-    let controller = PlayerController::new(volume)?;
+    let controller = PlayerController::with_equalizer(volume, eq.settings)?;
     if let Some(id) = output {
         controller.select_output((id != "default").then_some(id))?;
     }

@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    Equalizer(Option<spotibee_core::EqAction>, usize),
     Gain(GainMode),
     Freeze(Box<spotibee_core::Batch>, spotibee_core::ViewRevision),
     Home(crate::home::Task),
@@ -32,6 +33,11 @@ enum Request {
 }
 
 enum Reply {
+    Equalizer(
+        spotibee_core::EqPreference,
+        spotibee_core::PresetPage,
+        usize,
+    ),
     Gain(GainMode),
     Home(Result<crate::home::Update>),
     Rated(i64, Option<u8>),
@@ -195,6 +201,10 @@ struct History {
 }
 
 pub struct Catalog {
+    pub eq: Option<spotibee_core::EqSettings>,
+    pub eq_label: String,
+    pub presets: spotibee_core::PresetPage,
+    pub preset_offset: usize,
     pub gain: Option<GainMode>,
     pub home: crate::home::Home,
     pub start: Option<(Collection, spotibee_core::TrackSummary, usize, usize)>,
@@ -238,8 +248,26 @@ impl Catalog {
                     Ok(mode) => send(Reply::Gain(mode)),
                     Err(e) => send(Reply::Warning(format!("{e} Usando ReplayGain desligado."))),
                 }
+                let equalizer = |action, offset| {
+                    let pref = match action {
+                        Some(action) => library.configure_eq(AudioClient::Desktop, action),
+                        None => library.eq_preference(AudioClient::Desktop),
+                    };
+                    match pref {
+                        Ok(pref) => {
+                            let page = library.presets(offset).unwrap_or_else(|e| {
+                                send(Reply::Warning(e.to_string()));
+                                Default::default()
+                            });
+                            send(Reply::Equalizer(pref, page, offset))
+                        }
+                        Err(e) => send(Reply::Warning(e.to_string())),
+                    }
+                };
+                equalizer(None, 0);
                 for request in input {
                     match request {
+                        Request::Equalizer(action, offset) => equalizer(action, offset),
                         Request::Gain(mode) => {
                             match library.set_gain_preference(AudioClient::Desktop, mode) {
                                 Ok(()) => send(Reply::Gain(mode)),
@@ -331,6 +359,10 @@ impl Catalog {
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            eq: None,
+            eq_label: String::new(),
+            presets: Default::default(),
+            preset_offset: 0,
             gain: None,
             home: Default::default(),
             start: None,
@@ -353,6 +385,10 @@ impl Catalog {
             error: None,
             warning: None,
         }
+    }
+
+    pub fn equalizer(&mut self, action: Option<spotibee_core::EqAction>, offset: usize) {
+        self.send(Request::Equalizer(action, offset));
     }
 
     pub fn save_gain(&mut self, mode: GainMode) {
@@ -598,6 +634,12 @@ impl Catalog {
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
+                Reply::Equalizer(pref, page, offset) => {
+                    self.eq_label = pref.label();
+                    self.eq = Some(pref.settings);
+                    self.presets = page;
+                    self.preset_offset = offset;
+                }
                 Reply::Gain(mode) => self.gain = Some(mode),
                 Reply::Home(result) => match result {
                     Ok(crate::home::Update::Loaded(home)) => self.home = home,

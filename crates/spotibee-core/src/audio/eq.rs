@@ -236,3 +236,70 @@ impl Equalizer {
         Ok(())
     }
 }
+
+impl EqSettings {
+    /// Estimativa para entrada de pico unitário, sem assumir nível ou fase
+    /// do sinal de origem. A contagem real pertence à saída.
+    pub fn describe(self, rate: u32, volume: f32) -> Result<String> {
+        let margin = Equalizer::new(rate, 1, self)?.margin();
+        let preamp = if self.enabled { self.curve.preamp } else { 0. };
+        let risk =
+            f64::from(volume) * 10f64.powf((margin.boost_db + f64::from(preamp)) / 20.) > 1.0000001;
+        let mut label = format!(
+            "EQ {} · {rate} Hz · pré {preamp:+.1} dB · reforço {:.2} dB · atenuação sugerida {} dB",
+            if self.enabled { "ligado" } else { "desligado" },
+            margin.boost_db,
+            margin.attenuation_db
+        );
+        if margin.remaining_db > 1e-7 {
+            label.push_str(&format!(
+                " · reduza reforços em pelo menos {:.2} dB",
+                margin.remaining_db
+            ));
+        }
+        for (hz, unavailable) in EQ_HZ.into_iter().zip(margin.unavailable) {
+            if unavailable {
+                label.push_str(&format!(" · {hz} Hz indisponível"));
+            }
+        }
+        if risk {
+            label.push_str(" · risco de saturação após volume para entrada de pico 1");
+        }
+        Ok(label)
+    }
+}
+
+impl EqState {
+    pub fn describe(self, volume: f32) -> String {
+        let Some(rate) = self.rate else {
+            return format!(
+                "EQ {} · sem saída",
+                if self.requested.enabled {
+                    "ligado"
+                } else {
+                    "desligado"
+                }
+            );
+        };
+        let mut text = self
+            .active
+            .describe(rate, volume)
+            .unwrap_or_else(|e| e.to_string());
+        if self.target.is_some() {
+            text.push_str(" · em transição");
+        }
+        if self.requested != self.active || self.target.is_some() {
+            text.push_str(&format!(
+                " · solicitado {} · pré {:+.1} dB · {} frames na fila",
+                if self.requested.enabled {
+                    "ligado"
+                } else {
+                    "desligado"
+                },
+                self.requested.curve.preamp,
+                self.queued_frames
+            ));
+        }
+        text
+    }
+}

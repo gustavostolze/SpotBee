@@ -452,6 +452,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.4.2** Suaviza ajustes do EQ e acompanha o efeito pelos frames entregues.
 
+- [x] **3.4.3** Persiste presets com revisão, isola a seleção dos clientes e mede saturação real.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

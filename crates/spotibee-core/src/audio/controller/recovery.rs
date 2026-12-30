@@ -153,6 +153,7 @@ impl AudioWorker {
         self.pcm_buf.clear();
         self.pcm_offset = 0;
         self.converter = None;
+        self.reset_eq();
         self.atomics.clear_flush();
         self.atomics
             .set_played_frames(ms.saturating_mul(44100).div_ceil(1000));
