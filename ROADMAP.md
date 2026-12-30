@@ -472,6 +472,10 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.7.1** Protege bancos futuros e valida migração, recuperação e vínculos com falhas induzidas.
 
+- [x] **3.7.2** Valida uma hora de áudio com catálogo, fila, DSP, monitoramento e reabertura da sessão em Linux.
+
+- [ ] **3.7.3** Concluir a matriz de compatibilidade, a saída física e a escuta da candidata no Linux e no Windows. Manter a homologação da 2.10.5 separada.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

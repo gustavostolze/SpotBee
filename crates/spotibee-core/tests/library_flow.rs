@@ -532,3 +532,55 @@ fn falha_depois_da_publicacao_preserva_original_e_referencia() {
         png(2)
     );
 }
+
+#[test]
+fn fila_capturada_sobrevive_a_revisao_que_invalida_lote_inteligente() -> spotibee_core::Result<()> {
+    use spotibee_core::{Batch, BatchAction, Collection, QueueSource, Selection, SmartRule};
+
+    let tmp = tempdir()?;
+    let cfg = AppConfig::from_base_dir(tmp.path().join("base"));
+    let root = tmp.path().join("áudio");
+    fs::create_dir(&root)?;
+    for name in ["B", "C"] {
+        write_wav(&root.join(format!("{name}.wav")), 48000, 440., 0.2);
+    }
+
+    let mut lib = LibraryService::open(&cfg)?;
+    let scan = |lib: &mut LibraryService| lib.scan_directory(&root, ScanOptions::default(), |_| {});
+    assert_eq!(scan(&mut lib)?.added, 2);
+    let rule = SmartRule::parse(r#"{"version":1,"rule":"never_played"}"#)?;
+    let list = lib.create_smart("Inéditas", None, &rule)?;
+    let source = Collection::Playlist(list.key.id);
+    let (count, page) = lib.collection_page(&source, "", 10, 0)?;
+    assert_eq!(count, 2);
+    let original = [page[0].track.id, page[1].track.id];
+    let batch = Batch {
+        source: source.clone(),
+        query: String::new(),
+        selection: Selection::new(count, 0..1),
+    };
+    lib.freeze_batch(&batch, lib.view_revision()?)?;
+    let queue = LibraryService::open(&cfg)?.capture_queue(QueueSource::Playlist("Inéditas"))?;
+
+    // A reprodução e o scanner alteram a primeira linha da mesma visão.
+    queue.record_play(original[0])?;
+    write_wav(&root.join("A.wav"), 44100, 660., 0.2);
+    assert_eq!(scan(&mut lib)?.added, 1);
+    let (count, updated) = lib.collection_page(&source, "", 10, 0)?;
+    assert_eq!(count, 2);
+    assert_ne!(updated[0].track.id, original[0]);
+    assert!(lib.apply_batch(&batch, BatchAction::Favorite).is_err());
+    assert!(!lib.is_favorite(updated[0].track.id)?);
+
+    queue.confirm(&PlaybackState {
+        current_position: Some(0),
+        ..Default::default()
+    })?;
+    let saved = lib.load_queue_page(3, 0)?;
+    assert_eq!(
+        saved.iter().map(|i| i.track.id).collect::<Vec<_>>(),
+        original
+    );
+    assert_eq!(lib.get_track_detail(original[0])?.unwrap().play_count, 1);
+    Ok(())
+}
