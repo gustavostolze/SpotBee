@@ -1,3 +1,4 @@
+mod preview;
 mod recovery;
 
 use super::devices;
@@ -24,6 +25,7 @@ const RING_WAIT_MS: u64 = 5;
 
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
+    Preview(Sender<preview::PreviewResult>),
     RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState)>),
     SaveDesktop(Option<SaveAck>),
     SessionError(Option<Arc<()>>, String),
@@ -83,6 +85,7 @@ struct SaveAck {
 }
 
 enum QueueRequest {
+    Preview(preview::Preview),
     Save(Arc<()>, PlaybackState, Option<i64>, Option<SaveAck>),
     Played(i64),
     Edit(Arc<()>, Edit),
@@ -312,6 +315,18 @@ impl PlayerController {
             let mut first = true;
             for request in input {
                 let (step, mode, session) = match request {
+                    QueueRequest::Preview(request) => {
+                        let result = queue.preview(request.mode).and_then(|target| {
+                            let Some(q) = target else { return Ok(None) };
+                            let id = q
+                                .current()
+                                .ok_or_else(|| SpotibeeError::Queue("ocorrência vazia".into()))?
+                                .id;
+                            Ok(Some(q.current_only(refresh(id)?)))
+                        });
+                        request.complete(result);
+                        continue;
+                    }
                     QueueRequest::Save(..)
                     | QueueRequest::Played(_)
                     | QueueRequest::Page(..)
@@ -478,6 +493,14 @@ impl PlayerController {
     ) {
         for request in input {
             let reply = match request {
+                QueueRequest::Preview(request) => {
+                    let result = source
+                        .as_ref()
+                        .map_err(|e| SpotibeeError::Queue(e.to_string()))
+                        .and_then(|q| q.preview(request.mode));
+                    request.complete(result);
+                    continue;
+                }
                 QueueRequest::Save(session, state, id, ack) => {
                     let result = source
                         .as_mut()
@@ -773,6 +796,7 @@ struct AudioWorker {
     seeked_to_end: bool,
     restored_seek: Option<u64>,
     session_id: u64,
+    revision: u64,
     confirmed: bool,
     running: bool,
 }
@@ -806,6 +830,7 @@ impl AudioWorker {
             seeked_to_end: false,
             restored_seek: None,
             session_id: 0,
+            revision: 0,
             confirmed: false,
             running: true,
         }
@@ -914,7 +939,17 @@ impl AudioWorker {
         {
             return;
         }
+        if matches!(
+            cmd,
+            PlayerCommand::Edit(_)
+                | PlayerCommand::LoadQueue { .. }
+                | PlayerCommand::Stop
+                | PlayerCommand::SetRepeatMode(_)
+        ) {
+            self.revision = self.revision.wrapping_add(1);
+        }
         match cmd {
+            PlayerCommand::Preview(reply) => self.preview(reply),
             PlayerCommand::RetryOutput => self.retry_output(),
             PlayerCommand::SessionError(session, message) => {
                 let current = match session {
@@ -1056,6 +1091,7 @@ impl AudioWorker {
                                 self.queue.current_index().is_some_and(|i| i < queue.len());
                             queue.set_repeat_mode(self.queue.repeat_mode());
                             self.queue = queue;
+                            self.revision = self.revision.wrapping_add(1);
                             if removed {
                                 let playing = self.status == PlaybackStatus::Playing
                                     && (self.queue.repeat_mode() == RepeatMode::All
@@ -1208,6 +1244,7 @@ impl AudioWorker {
     }
 
     fn navigate(&mut self, step: Step) {
+        self.revision = self.revision.wrapping_add(1);
         if !matches!(step, Step::Current) {
             self.restored_seek = None;
         }

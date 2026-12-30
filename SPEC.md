@@ -518,3 +518,7 @@ Erro do fluxo ou 750 ms sem progresso com mídia no buffer e reprodução ativa 
 Para identidades confiáveis, três tentativas do mesmo ID após esperas de 1, 2 e 4 segundos. Cada abertura tem prazo de dois segundos e existe uma única abertura automática em curso por controlador. Uma chamada nativa bloqueada pode seguir na thread isolada, sem autorização para emitir áudio. Stop, encerramento e troca de sessão descartam respostas antigas. A recuperação reconstrói a saída em pausa, sem nova contagem. Requer novo Play. A CLI interativa oferece T para nova tentativa e O ou D para seleção deliberada. Sem interação, salva o ponto e retorna erro se precisar de ação.
 
 WASAPI expõe ID do endpoint. No ALSA, apenas hw:CARD= e plughw:CARD= são elegíveis à tentativa automática. Índices e aliases virtuais como default podem mudar de destino. Sem identidade confiável, a recuperação exige escolha explícita. Os prazos são parâmetros de engenharia sujeitos a ensaios nativos.
+
+### 3.2.1 · Previsão de avanço natural
+
+`PlayerController::preview_next` devolve um receptor com a ocorrência prevista ou ausência de próxima. A resposta identifica sessão, revisão, origem, destino, repetição e semente prevista. Uma navegação pendente pode retornar `Busy`. A consulta compartilha a decisão do avanço real e mantém a sequência capturada. Só o avanço aplica histórico, remoção de inserções e novo ciclo. A CLI consulta no máximo uma ocorrência adicional fora da página.

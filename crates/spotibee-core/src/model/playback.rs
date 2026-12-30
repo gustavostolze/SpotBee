@@ -51,6 +51,22 @@ pub struct Occurrence {
     pub track: TrackSummary,
 }
 
+/// Uma previsão é válida somente para sua origem e revisão de fila.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextOccurrence {
+    pub session: u64,
+    pub revision: u64,
+    pub origin: Option<i64>,
+    pub from_index: usize,
+    pub repeat_mode: RepeatMode,
+    pub cycle_seed: Option<i64>,
+    pub active_id: Option<i64>,
+    pub occurrence_id: Option<i64>,
+    pub index: usize,
+    pub total: usize,
+    pub track: TrackSummary,
+}
+
 /// Estado persistente do player no SQLite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackState {

@@ -1,3 +1,4 @@
+mod advance;
 mod session;
 
 use super::{PlaybackQueue, next_index};
@@ -201,6 +202,7 @@ impl ActiveQueue {
     fn snapshot(&self, track: crate::TrackSummary) -> Result<PlaybackQueue> {
         let mut queue = PlaybackQueue::single(track, self.index, self.len);
         queue.shuffled = self.seed.is_some();
+        queue.cycle_seed = self.seed;
         (queue.occurrence_id, queue.active_id) = self.db.conn().query_row(
             "SELECT source_id,id FROM active WHERE position=?1",
             [self.index],
@@ -379,77 +381,6 @@ impl ActiveQueue {
         self.dirty = true;
         self.len += 1;
         self.current()
-    }
-
-    fn follow_history(&mut self, forward: bool) -> Result<bool> {
-        let sql = if forward {
-            "SELECT seq,position FROM trail JOIN active ON active.id=occurrence WHERE seq>?1 ORDER BY seq LIMIT 1"
-        } else {
-            "SELECT seq,position FROM trail JOIN active ON active.id=occurrence WHERE seq<?1 ORDER BY seq DESC LIMIT 1"
-        };
-        let entry = self
-            .db
-            .conn()
-            .query_row(sql, [self.history], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        if let Some((seq, index)) = entry {
-            self.history = seq;
-            self.index = index;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub fn next(&mut self, mode: RepeatMode, manual: bool) -> Result<bool> {
-        if self.index >= self.len {
-            return Ok(false);
-        }
-        if (manual || mode != RepeatMode::One) && self.follow_history(true)? {
-            return Ok(true);
-        }
-        let Some(index) = next_index(Some(self.index), self.len, mode, manual) else {
-            return Ok(false);
-        };
-        if mode == RepeatMode::All && index == 0 {
-            let previous = self.track_id()?;
-            let tx = self.db.conn_mut().transaction()?;
-            let removed = tx.execute("DELETE FROM active WHERE manual!=0", [])?;
-            let seed = self.seed.map(|s| s.wrapping_add(0x61c8864680b583eb));
-            // Recria o ciclo sem adições consumidas. Se o sorteio repetir a
-            // última música, prioriza outra ocorrência de faixa diferente.
-            tx.execute("UPDATE active SET position=-position-1", [])?;
-            tx.execute("WITH ordered AS MATERIALIZED (
-                SELECT id,row_number() OVER(ORDER BY CASE WHEN ?1 IS NULL THEN coalesce(original,-position-1)
-                  ELSE shuffle_key(id,?1) END,id)-1 AS pos FROM active)
-                UPDATE active SET position=ordered.pos FROM ordered WHERE active.id=ordered.id",[seed])?;
-            if seed.is_some()
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM active WHERE position=0 AND track_id=?1)",
-                    [previous],
-                    |r| r.get::<_, bool>(0),
-                )?
-                && let Some(other) = tx.query_row(
-                    "SELECT min(position) FROM active WHERE track_id!=?1",
-                    [previous],
-                    |r| r.get::<_, Option<usize>>(0),
-                )?
-            {
-                tx.execute("UPDATE active SET position=-1 WHERE position=0", [])?;
-                tx.execute("UPDATE active SET position=0 WHERE position=?1", [other])?;
-                tx.execute("UPDATE active SET position=?1 WHERE position=-1", [other])?;
-            }
-            tx.commit()?;
-            self.dirty = true;
-            self.seed = seed;
-            self.len -= removed;
-        }
-        self.index = index;
-        Ok(self.len > 0)
-    }
-
-    pub fn previous(&mut self) -> Result<()> {
-        self.follow_history(false)?;
-        Ok(())
     }
 }
 
@@ -976,5 +907,91 @@ mod tests {
                 .is_err()
         );
         assert_eq!(reopen(q).1.seek_ms, 3000);
+    }
+
+    #[test]
+    fn previsao_nao_consume_historico_prioridade_ou_ciclo() {
+        for seed in [None, Some(13)] {
+            for mode in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
+                let make = || {
+                    let mut q = ActiveQueue::prepare(catalog(5), Some(""), 0, 1).unwrap();
+                    q.shuffle(seed).unwrap();
+                    q.played(1).unwrap();
+                    q.insert(1, true).unwrap();
+                    q.insert(2, true).unwrap();
+                    q.insert(4, false).unwrap();
+                    q.next(RepeatMode::Off, true).unwrap();
+                    q.played(q.current().unwrap().active_id.unwrap()).unwrap();
+                    q.previous().unwrap();
+                    q.save(&crate::PlaybackState::default(), Some(1)).unwrap();
+                    q
+                };
+                let mut q = make();
+                let mut reference = make();
+                for _ in 0..9 {
+                    let before = q.db.conn().total_changes();
+                    let state = (q.index, q.seed, q.history, q.dirty);
+                    let sequence = q.page(0).unwrap();
+                    let predicted = q.preview(mode).unwrap();
+                    for _ in 0..10 {
+                        let target = q.preview(mode).unwrap();
+                        assert_eq!(
+                            target.as_ref().and_then(|p| p.active_id),
+                            predicted.as_ref().and_then(|p| p.active_id)
+                        );
+                    }
+                    assert_eq!(q.db.conn().total_changes(), before);
+                    assert_eq!(state, (q.index, q.seed, q.history, q.dirty));
+                    assert_eq!(sequence, q.page(0).unwrap());
+                    let found = reference.next(mode, false).unwrap();
+                    assert_eq!(found, predicted.is_some());
+                    if let Some(predicted) = predicted {
+                        assert_eq!(predicted.active_id, reference.current().unwrap().active_id);
+                        assert_eq!(predicted.current_index(), Some(reference.index));
+                        assert_eq!(predicted.cycle_seed, reference.seed);
+                        assert_eq!(predicted.len(), reference.len);
+                    }
+                    if mode == RepeatMode::One {
+                        reference.next(mode, true).unwrap();
+                    }
+                    q.next(mode, mode == RepeatMode::One).unwrap();
+                    assert_eq!(q.page(0).unwrap(), reference.page(0).unwrap());
+                    if !found {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn previsao_cem_mil_fora_da_pagina_e_fim_do_ciclo() {
+        let mut q = ActiveQueue::prepare(catalog(100000), Some(""), 127, 128).unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            let next = q.preview(RepeatMode::Off).unwrap().unwrap();
+            assert_eq!(next.active_id, Some(129));
+        }
+        eprintln!("elapsed 10 previsões em 100 mil {:?}", start.elapsed());
+        assert_eq!(q.index, 127);
+        q.index = 99999;
+        q.seed = Some(19);
+        let next = q.preview(RepeatMode::All).unwrap().unwrap();
+        assert_eq!(q.seed, Some(19));
+        assert_eq!(q.index, 99999);
+        assert!(q.next(RepeatMode::All, false).unwrap());
+        assert_eq!(q.current().unwrap().active_id, next.active_id);
+        assert_eq!(q.seed, next.cycle_seed);
+    }
+
+    #[test]
+    fn previsao_unitaria_e_sem_origem() {
+        let mut q = ActiveQueue::prepare(catalog(1), None, 0, 1).unwrap();
+        assert!(q.preview(RepeatMode::Off).unwrap().is_none());
+        for mode in [RepeatMode::One, RepeatMode::All] {
+            assert_eq!(q.preview(mode).unwrap().unwrap().active_id, Some(1));
+        }
+        q.remove(1).unwrap();
+        assert!(q.preview(RepeatMode::All).unwrap().is_none());
     }
 }

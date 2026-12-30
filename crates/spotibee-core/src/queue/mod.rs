@@ -114,6 +114,7 @@ type FetchPage = Box<dyn FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send
 #[derive(Default)]
 pub(crate) struct PlaybackQueue {
     pub active_id: Option<i64>,
+    pub cycle_seed: Option<i64>,
     pub shuffled: bool,
     pub occurrence_id: Option<i64>,
     page: QueueManager,
@@ -163,6 +164,29 @@ impl PlaybackQueue {
 
     pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
         self.page.set_repeat_mode(mode);
+    }
+
+    pub fn preview(&mut self, mode: RepeatMode) -> Result<Option<Self>> {
+        let Some(index) = next_index(self.current_index(), self.len, mode, false) else {
+            return Ok(None);
+        };
+        let cached = index
+            .checked_sub(self.offset)
+            .and_then(|i| self.page.tracks().get(i));
+        let track = match cached {
+            Some(t) => t.clone(),
+            None => {
+                let fetch = self
+                    .fetch
+                    .as_mut()
+                    .ok_or_else(|| SpotibeeError::Queue("sem leitor de página".into()))?;
+                fetch(1, index)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| SpotibeeError::Queue("ocorrência indisponível".into()))?
+            }
+        };
+        Ok(Some(Self::single(track, index, self.len)))
     }
 
     pub fn advance_next(&mut self, manual: bool) -> Result<bool> {
@@ -330,5 +354,37 @@ mod tests {
         assert_eq!(queue.advance_next(false).unwrap().id, 2);
         // Avanço manual ignora RepeatMode::One.
         assert!(queue.advance_next(true).is_none());
+    }
+
+    #[test]
+    fn previsao_paginada_nao_muda_cursor_ou_confunde_duplicatas() {
+        let mut q = PlaybackQueue::paged(
+            fake_track(1, "A"),
+            127,
+            129,
+            Box::new(|n, offset| {
+                Ok((offset..(offset + n).min(129))
+                    .map(|_| fake_track(1, "A"))
+                    .collect())
+            }),
+        )
+        .unwrap();
+        for _ in 0..10 {
+            assert_eq!(
+                q.preview(RepeatMode::Off).unwrap().unwrap().current_index(),
+                Some(128)
+            );
+            assert_eq!(q.current_index(), Some(127));
+        }
+        assert!(q.advance_next(false).unwrap());
+        assert!(q.preview(RepeatMode::Off).unwrap().is_none());
+        assert_eq!(
+            q.preview(RepeatMode::All).unwrap().unwrap().current_index(),
+            Some(0)
+        );
+        assert_eq!(
+            q.preview(RepeatMode::One).unwrap().unwrap().current_index(),
+            Some(128)
+        );
     }
 }

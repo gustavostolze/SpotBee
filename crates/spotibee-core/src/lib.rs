@@ -15,7 +15,7 @@ pub use audio::devices::{OutputDevice, OutputFormat, OutputStatus};
 pub use audio::output::OutputMetrics;
 pub use config::AppConfig;
 pub use error::{Result, SpotibeeError};
-pub use model::playback::{FailureKind, PlaybackFailure};
+pub use model::playback::{FailureKind, NextOccurrence, PlaybackFailure};
 pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, CoverEdit, Directory, Entry, ExtraTag,
     HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PendingOccurrence,
