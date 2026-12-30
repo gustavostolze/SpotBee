@@ -460,6 +460,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.5.3** Gerencia regras versionadas, protege membros dinâmicos e congela cópias em transação.
 
+- [x] **3.5.4** Integra playlists inteligentes à coleção e à fila estável dos dois clientes.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

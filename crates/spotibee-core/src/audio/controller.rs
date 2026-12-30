@@ -1,3 +1,4 @@
+mod catalog_start;
 mod gain;
 use super::eq::{LiveEq, Timeline as EqTimeline};
 mod preparation;
@@ -32,6 +33,7 @@ const RING_WAIT_MS: u64 = 5;
 
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
+    PreparedList(Box<catalog_start::PreparedList>),
     Gain(crate::GainMode),
     Eq(crate::EqSettings),
     Preview(Sender<preview::PreviewResult>),
@@ -181,6 +183,8 @@ pub struct PlayerController {
     ui_state: Arc<Mutex<SharedUiState>>,
     worker: Option<JoinHandle<()>>,
     reader: OnceCell<SyncSender<ReaderJob>>,
+    lists: OnceCell<SyncSender<ReaderJob>>,
+    list_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl PlayerController {
@@ -245,6 +249,8 @@ impl PlayerController {
             ui_state,
             worker: Some(worker),
             reader: OnceCell::new(),
+            lists: OnceCell::new(),
+            list_epoch: Arc::default(),
         })
     }
 
@@ -295,22 +301,27 @@ impl PlayerController {
     // Uma única thread por controlador, mesmo ao trocar de seleção repetidamente.
     // A troca de fila fecha o canal da sessão anterior.
     fn read_queue(&self, job: ReaderJob) -> Result<()> {
-        if self.reader.get().is_none() {
-            let (tx, rx) = mpsc::sync_channel::<ReaderJob>(4);
-            thread::Builder::new()
-                .name("spotibee-queue".into())
-                .spawn(move || {
-                    for job in rx {
-                        job();
-                    }
-                })?;
-            let _ = self.reader.set(tx);
-        }
-        self.reader
-            .get()
-            .ok_or_else(|| SpotibeeError::Queue("leitor indisponível".into()))?
+        Self::job_sender(&self.reader, "spotibee-queue")?
             .try_send(job)
             .map_err(|_| SpotibeeError::Busy)
+    }
+
+    fn job_sender(
+        cell: &OnceCell<SyncSender<ReaderJob>>,
+        name: &str,
+    ) -> Result<SyncSender<ReaderJob>> {
+        if cell.get().is_none() {
+            let (tx, rx) = mpsc::sync_channel::<ReaderJob>(4);
+            thread::Builder::new().name(name.into()).spawn(move || {
+                for job in rx {
+                    job();
+                }
+            })?;
+            let _ = cell.set(tx);
+        }
+        cell.get()
+            .cloned()
+            .ok_or_else(|| SpotibeeError::Queue("leitor indisponível".into()))
     }
 
     pub fn load_session_queue(&self, queue: &crate::SessionQueue) -> Result<()> {
@@ -508,6 +519,21 @@ impl PlayerController {
         total: usize,
         staged: bool,
     ) -> Result<()> {
+        if let Some((source, filter, selection)) = query.as_ref()
+            && matches!(source.base(), crate::Collection::Playlist(_))
+        {
+            return self.prepare_list(
+                config,
+                catalog_start::List {
+                    source: source.clone(),
+                    filter: filter.clone(),
+                    selection: selection.clone(),
+                    index,
+                    expected: track.id,
+                    staged,
+                },
+            );
+        }
         let (requests, input) = self.cmd_tx.related();
         let output = self.cmd_tx.clone();
         let shuffle = self.snapshot().shuffle;
@@ -851,6 +877,18 @@ impl PlayerController {
     }
 
     fn send(&self, cmd: PlayerCommand) -> Result<()> {
+        if matches!(
+            cmd,
+            PlayerCommand::Stop
+                | PlayerCommand::LoadQueue { .. }
+                | PlayerCommand::Next
+                | PlayerCommand::Previous
+                | PlayerCommand::Shutdown
+                | PlayerCommand::SeekMs(_)
+                | PlayerCommand::SeekRelativeMs(_)
+        ) {
+            self.cancel_list();
+        }
         if self.cmd_tx.saturated() && !matches!(cmd, PlayerCommand::Stop | PlayerCommand::Shutdown)
         {
             return Err(SpotibeeError::Busy);
@@ -1100,6 +1138,7 @@ impl AudioWorker {
             self.preparation.cancel();
         }
         match cmd {
+            PlayerCommand::PreparedList(list) => self.install_list(*list),
             PlayerCommand::Eq(settings) => {
                 self.eq_settings = settings;
                 if let Some(eq) = &mut self.eq {

@@ -27,6 +27,7 @@ use crate::{Collection, Directory, Entry, SortKey, TrackOrder, db::browse};
 pub struct LibraryService {
     db: Database,
     ranking: RefCell<Option<(String, i64)>>,
+    smart: RefCell<Option<(i64, crate::SmartEvaluation)>>,
     artwork_cache_dir: PathBuf,
     originals: PathBuf,
 }
@@ -49,6 +50,7 @@ impl LibraryService {
         Ok(Self {
             db,
             ranking: RefCell::default(),
+            smart: RefCell::default(),
             artwork_cache_dir: config.artwork_cache_dir().to_path_buf(),
             originals: config.db_path().with_file_name("playlist-originals"),
         })
@@ -60,6 +62,7 @@ impl LibraryService {
         Ok(Self {
             db,
             ranking: RefCell::default(),
+            smart: RefCell::default(),
             originals: artwork_cache_dir.join("playlist-originals"),
             artwork_cache_dir,
         })
@@ -218,6 +221,20 @@ impl LibraryService {
         limit: usize,
         offset: usize,
     ) -> Result<(usize, Vec<LibraryTrack>)> {
+        if let Collection::Playlist(id) = source.base()
+            && smart::dynamic(self.db.conn(), *id)?
+        {
+            return self.with_smart(*id, |conn, view| {
+                browse::smart_page(
+                    conn,
+                    view.total,
+                    filter,
+                    source.order(),
+                    limit.min(512),
+                    offset,
+                )
+            });
+        }
         browse::page(self.db.conn(), source, filter, limit, offset)
     }
 
@@ -242,6 +259,9 @@ impl LibraryService {
     }
 
     pub fn playlist_covers(&self, id: i64) -> Result<Vec<PathBuf>> {
+        if smart::dynamic(self.db.conn(), id)? {
+            return self.smart_covers(id);
+        }
         let mut stmt = self.db.conn().prepare_cached(
             "SELECT aw.cache_path FROM playlists p JOIN artwork aw ON aw.id=p.artwork_id WHERE p.id=?1
             UNION ALL SELECT cache_path FROM (
@@ -474,7 +494,14 @@ impl LibraryService {
     }
 
     pub fn playlist_by_id(&self, id: i64) -> Result<Option<PlaylistSummary>> {
-        library_repo::playlist_by_id(self.db.conn(), id)
+        let mut summary = library_repo::playlist_by_id(self.db.conn(), id)?;
+        if let Some(item) = &mut summary
+            && smart::dynamic(self.db.conn(), id)?
+        {
+            item.is_smart = true;
+            item.track_count = self.with_smart(id, |_, view| Ok(view.total as u64))?;
+        }
+        Ok(summary)
     }
 
     pub fn playlist_occurrences(
@@ -483,6 +510,7 @@ impl LibraryService {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<crate::PlaylistOccurrence>> {
+        smart::manual(self.db.conn(), id)?;
         library_repo::occurrences(self.db.conn(), id, limit, offset)
     }
 
@@ -514,6 +542,19 @@ impl LibraryService {
     ) -> Result<Vec<TrackSummary>> {
         let id = library_repo::find_playlist_id_by_name(self.db.conn(), name)?
             .ok_or_else(|| SpotibeeError::NotFound(format!("playlist '{name}' não encontrada")))?;
+        if smart::dynamic(self.db.conn(), id)? {
+            return Ok(self
+                .collection_page(
+                    &Collection::Playlist(id),
+                    "",
+                    limit as usize,
+                    offset as usize,
+                )?
+                .1
+                .into_iter()
+                .map(|row| row.track)
+                .collect());
+        }
         library_repo::get_playlist_page(self.db.conn(), id, limit, offset)
     }
 

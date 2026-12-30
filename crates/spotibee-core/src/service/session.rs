@@ -32,12 +32,19 @@ impl LibraryService {
         )?;
         let mut start = 0;
         let mut seek_ms = 0;
+        let mut smart = false;
         let count = match source {
             QueueSource::Playlist(name) => {
                 let id = library_repo::find_playlist_id_by_name(&tx, name)?
                     .ok_or_else(|| SpotibeeError::NotFound(format!("playlist '{name}'")))?;
-                tx.execute("INSERT INTO captured(position,track_id)
+                if super::smart::dynamic(&tx, id)? {
+                    smart = true;
+                    super::smart::prepare(&tx, id)?;
+                    tx.execute("INSERT INTO captured(position,track_id) SELECT position-1,track_id FROM smart_result",[])?
+                } else {
+                    tx.execute("INSERT INTO captured(position,track_id)
                     SELECT row_number() OVER(ORDER BY position)-1,track_id FROM playlist_tracks WHERE playlist_id=?1",[id])?
+                }
             }
             QueueSource::Resume => {
                 let count=tx.execute("INSERT INTO captured
@@ -107,6 +114,9 @@ impl LibraryService {
         let first = library_repo::get_track_summary(&tx, id)?
             .ok_or_else(|| SpotibeeError::NotFound(format!("faixa {id}")))?;
         tx.commit()?;
+        if smart {
+            crate::audio::decoder::check_start(&first)?;
+        }
         Ok(SessionQueue {
             db: Arc::new(Mutex::new(self.db)),
             start,

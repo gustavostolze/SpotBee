@@ -1,3 +1,5 @@
+mod collection;
+pub(crate) use collection::{dynamic, prepare};
 mod definitions;
 pub(crate) use definitions::manual;
 pub use definitions::{SmartKey, SmartPlaylist};

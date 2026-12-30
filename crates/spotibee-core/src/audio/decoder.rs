@@ -375,9 +375,26 @@ fn compute_duration_ms(params: &symphonia::core::codecs::CodecParameters, fallba
     fallback_ms
 }
 
+/// Verifica a abertura antes de substituir uma sessão por uma regra dinâmica.
+/// Decodifica no máximo o primeiro pacote útil, fora da saída de áudio.
+pub(crate) fn check_start(track: &crate::TrackSummary) -> Result<()> {
+    let mut decoder = AudioDecoder::open(&track.path, track.duration_ms)?;
+    let mut block = Vec::new();
+    for _ in 0..64 {
+        match decoder.decode_next(&mut block)? {
+            DecodeOutcome::Samples if !block.is_empty() => return Ok(()),
+            DecodeOutcome::Eof => break,
+            _ => {}
+        }
+    }
+    Err(crate::SpotibeeError::Audio(
+        "primeira faixa sem áudio decodificável".into(),
+    ))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::f32::consts::PI;
     use std::fs;
 
@@ -385,7 +402,7 @@ pub(super) mod tests {
 
     use super::*;
 
-    pub(in crate::audio) fn write_wav(path: &Path, sample_rate: u32, duration_secs: f32) {
+    pub(crate) fn write_wav(path: &Path, sample_rate: u32, duration_secs: f32) {
         let channels: u16 = 2;
         let bits: u16 = 16;
         let frames = (sample_rate as f32 * duration_secs) as u32;

@@ -37,7 +37,7 @@ pub(crate) fn directory(
         return Ok((count, entries));
     }
     let (sql, id) = match kind {
-        Directory::RecentPlaylists => ("SELECT p.id,p.name,printf('%d faixa(s)',count(pt.id)),coalesce(custom.cache_path,max(aw.cache_path)),count(*) OVER()
+        Directory::RecentPlaylists => ("SELECT p.id,p.name,CASE WHEN p.is_smart<>0 OR p.smart_query IS NOT NULL THEN 'Playlist inteligente' ELSE printf('%d faixa(s)',count(pt.id)) END,coalesce(custom.cache_path,max(aw.cache_path)),count(*) OVER()
             FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id LEFT JOIN tracks t ON t.id=pt.track_id
             LEFT JOIN artwork custom ON custom.id=p.artwork_id LEFT JOIN albums al ON al.id=t.album_id
             LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -51,7 +51,7 @@ pub(crate) fn directory(
             FROM artists ar JOIN tracks t ON t.primary_artist_id=ar.id AND t.is_missing=0 AND t.play_count>0
             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
             WHERE ?1=0 AND (?2='' OR matches_filter(?2,ar.name)) GROUP BY ar.id ORDER BY sum(t.play_count) DESC,ar.id LIMIT ?3 OFFSET ?4",0),
-        Directory::Playlists => ("SELECT p.id,p.name,printf('%d faixa(s)',count(pt.id)),NULL,count(*) OVER() FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE ?1=0 AND (?2='' OR matches_filter(?2,p.name)) GROUP BY p.id ORDER BY p.name COLLATE NOCASE,p.id LIMIT ?3 OFFSET ?4",0),
+        Directory::Playlists => ("SELECT p.id,p.name,CASE WHEN p.is_smart<>0 OR p.smart_query IS NOT NULL THEN 'Playlist inteligente' ELSE printf('%d faixa(s)',count(pt.id)) END,NULL,count(*) OVER() FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id WHERE ?1=0 AND (?2='' OR matches_filter(?2,p.name)) GROUP BY p.id ORDER BY p.name COLLATE NOCASE,p.id LIMIT ?3 OFFSET ?4",0),
         Directory::Folders(..) | Directory::Roots => ("SELECT id,replace(path,char(92),'/'),'Pasta indexada',NULL,count(*) OVER()
             FROM library_roots WHERE ?1=0 AND (?2='' OR matches_filter(?2,path)) ORDER BY path LIMIT ?3 OFFSET ?4",0),
         Directory::Albums => ("SELECT al.id,al.title,coalesce(ar.name,'Sem artista') || ' · ' || count(*) || ' faixa(s)',
@@ -363,6 +363,12 @@ fn read_page(
 
 pub(crate) fn capture(conn: &Connection, source: &Collection, filter: &str) -> Result<usize> {
     let (fts, filter) = search(source, filter);
+    if let Collection::Playlist(id) = source.base()
+        && crate::service::smart::dynamic(conn, *id)?
+    {
+        crate::service::smart::prepare(conn, *id)?;
+        return Ok(conn.execute(smart_sql(source.order()).1, params![0, filter])?);
+    }
     let (_, insert, id) = sql(source, fts);
     if let Collection::Folder(_, path, recursive) = source.base() {
         return Ok(conn.execute(insert, params![id, filter, path, recursive])?);

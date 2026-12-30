@@ -61,6 +61,7 @@ impl PlayerController {
     /// Interrompe o consumo para fechar um cliente. Os inícios já entregues
     /// estarão no canal antes da resposta, inclusive se o cliente estiver atrasado.
     pub fn freeze_at_exit(&self) -> Result<bool> {
+        self.cancel_list();
         let (tx, rx) = mpsc::channel();
         self.cmd_tx.send(PlayerCommand::Freeze(tx))?;
         rx.recv_timeout(Duration::from_secs(2))

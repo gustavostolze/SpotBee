@@ -14,6 +14,7 @@ use crate::playlists::{Lists, Task, Update};
 const PAGE: usize = 256;
 
 enum Request {
+    CheckSmart(i64, spotibee_core::ViewRevision),
     Equalizer(Option<spotibee_core::EqAction>, usize),
     Gain(GainMode),
     Freeze(Box<spotibee_core::Batch>, spotibee_core::ViewRevision),
@@ -33,6 +34,7 @@ enum Request {
 }
 
 enum Reply {
+    Current(i64, spotibee_core::ViewRevision, Result<bool>),
     Equalizer(
         spotibee_core::EqPreference,
         spotibee_core::PresetPage,
@@ -220,6 +222,7 @@ pub struct Catalog {
     revision: u64,
     pending: Option<u64>,
     refresh_at: Option<Instant>,
+    check_smart: Option<Instant>,
 
     pub last_click: Option<egui::Id>,
     pub reset_scroll: bool,
@@ -268,6 +271,11 @@ impl Catalog {
                 for request in input {
                     match request {
                         Request::Equalizer(action, offset) => equalizer(action, offset),
+                        Request::CheckSmart(id, revision) => send(Reply::Current(
+                            id,
+                            revision,
+                            library.smart_current(id, revision),
+                        )),
                         Request::Gain(mode) => {
                             match library.set_gain_preference(AudioClient::Desktop, mode) {
                                 Ok(()) => send(Reply::Gain(mode)),
@@ -328,6 +336,12 @@ impl Catalog {
                                     page.revision = Some(revision);
                                     page.projection =
                                         spotibee_core::Selection::new(page.count, 0..0);
+                                } else if page
+                                    .header
+                                    .as_ref()
+                                    .is_some_and(|(info, _)| info.is_smart)
+                                {
+                                    return Err(spotibee_core::SpotibeeError::Busy);
                                 }
                                 Ok(page)
                             });
@@ -374,6 +388,7 @@ impl Catalog {
             revision: 0,
             pending: None,
             refresh_at: Some(Instant::now()),
+            check_smart: None,
             view: View::default(),
             tree: Tree::default(),
             recursive: true,
@@ -640,6 +655,19 @@ impl Catalog {
                     self.presets = page;
                     self.preset_offset = offset;
                 }
+                Reply::Current(id, revision, result) => {
+                    if self.page.revision == Some(revision)
+                        && self.view.source.base() == &Collection::Playlist(id)
+                    {
+                        match result {
+                            Ok(false) => self.refresh_in_place(),
+                            Ok(true) => {
+                                self.check_smart = Some(Instant::now() + Duration::from_secs(1))
+                            }
+                            Err(e) => self.warning = Some(e.to_string()),
+                        }
+                    }
+                }
                 Reply::Gain(mode) => self.gain = Some(mode),
                 Reply::Home(result) => match result {
                     Ok(crate::home::Update::Loaded(home)) => self.home = home,
@@ -709,6 +737,10 @@ impl Catalog {
                                 }
                                 if let Some((info, _)) = &page.header {
                                     self.view.title = info.name.clone();
+                                    if info.is_smart {
+                                        self.check_smart =
+                                            Some(Instant::now() + Duration::from_secs(1));
+                                    }
                                 }
                                 if self.view.order != page.order
                                     || self.page.revision != page.revision
@@ -719,6 +751,9 @@ impl Catalog {
                                 }
                                 self.view.order = page.order;
                                 self.page = page;
+                            }
+                            Err(spotibee_core::SpotibeeError::Busy) => {
+                                self.refresh(Duration::from_millis(150))
                             }
                             Err(err) => self.error = Some(err.to_string()),
                         }
@@ -738,6 +773,18 @@ impl Catalog {
                     self.error = Some(message);
                     self.pending = None;
                 }
+            }
+        }
+        if let Some(deadline) = self.check_smart
+            && let Some(revision) = self.page.revision
+            && let Some((info, _)) = &self.page.header
+            && info.is_smart
+        {
+            if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(delay);
+            } else {
+                self.check_smart = None;
+                self.send(Request::CheckSmart(info.id, revision));
             }
         }
         if let Some(deadline) = self.refresh_at

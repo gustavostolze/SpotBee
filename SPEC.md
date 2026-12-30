@@ -603,3 +603,9 @@ Filtrar disponíveis, avaliar condições, ordenar com desempate por ID crescent
 A migração 0019 atribui uma revisão monotônica a cada definição em playlists, inclusive quando o ID é reutilizado. A fachada exige ID e revisão para editar a regra, renomear, duplicar, congelar ou excluir. O histórico de revisões não permite que uma edição desatualizada sobrescreva a atual. Definições incompatíveis ou com membros legados conflitantes ficam preservadas e indisponíveis. Inclusão, arraste e remoção manuais são recusados também em lote.
 
 Na CLI, `smart preview regra.json` mostra total e página sem salvar. Usar `smart create Nome regra.json` e `smart show ID`. Os comandos `edit`, `rename`, `duplicate`, `freeze` e `delete` recebem ID e revisão antes do arquivo ou nome quando aplicável. A cópia comum recebe ocorrências próprias na ordem integral da regra, com data da cópia e sem filtro temporário. Em caso de falha toda a cópia é revertida.
+
+### 3.5.4 · Coleção dinâmica e fila capturada
+
+A coleção aberta reutiliza uma avaliação por conexão até mudança de revisão ou vencimento. No desktop a verificação acontece pelo leitor a cada segundo. O filtro local e a ordenação valem para a página e a captura. O mosaico global prioriza a capa personalizada ou até quatro imagens distintas na ordem original. A listagem identifica regras sem avaliar todas para exibir totais. Consulte por ID para o total atual.
+
+Play captura as identidades da sequência no SQLite. A CLI usa a playlist inteira, inclusive acima de 50. Uma abertura inicial inválida da regra conserva a sessão anterior. O desktop valida em leitor separado com fila limitada e ignora respostas superadas. Contagens, Favoritas, exclusão e edição da regra atualizam a coleção sem reordenar a fila. Ações sobre seleção desatualizada são recusadas.

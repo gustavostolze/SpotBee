@@ -304,3 +304,159 @@ fn inteligente_recusa_destino_de_lote_e_revisao_de_outra_conexao() -> Result<()>
     assert!(b.rename_smart(changed.key, "Antiga").is_err());
     Ok(())
 }
+
+#[test]
+fn inteligente_fila_desktop_e_cli_conservam_ordem_e_retomada() -> Result<()> {
+    use crate::{QueueSource, queue::active::ActiveQueue};
+    let dir = tempfile::tempdir()?;
+    let config = AppConfig::from_base_dir(dir.path());
+    let lib = LibraryService::open(&config)?;
+    let db = lib.db.conn();
+    db.execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<57)
+        INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+        SELECT i,1,i,1,1,'a',1,printf('A%02d',i),1000,'wav',1,1 FROM n;")?;
+    let wav = dir.path().join("a.wav");
+    crate::audio::decoder::tests::write_wav(&wav, 48000, 1.);
+    db.execute(
+        "UPDATE tracks SET path=?1 WHERE id=1",
+        [wav.to_string_lossy()],
+    )?;
+    let def = SmartRule::parse(r#"{"version":1,"rule":"never_played"}"#)?;
+    let key = lib.create_smart("Novas", None, &def)?.key;
+    let source = Collection::Playlist(key.id);
+    assert_eq!(lib.collection_page(&source, "", 10, 0)?.0, 57);
+    let mut q = ActiveQueue::capture(Database::open(config.db_path())?, &source, Some(""), 0, 1)?;
+    let cli = LibraryService::open(&config)?.capture_queue(QueueSource::Playlist("Novas"))?;
+    assert_eq!(cli.count, 57);
+    lib.record_track_played(1)?;
+    assert_eq!(lib.collection_page(&source, "", 10, 0)?.0, 56);
+    assert_eq!(cli.page(2, 0)?[1].id, 2);
+    assert_eq!(q.page(0)?[0].track.id, 1);
+    assert_eq!(q.page(0)?[1].track.id, 2);
+    q.insert_collection(&source, "A57", None, true)?;
+    q.insert_collection(&source, "A56", None, true)?;
+    q.insert_collection(&source, "A02", None, false)?;
+    lib.delete_smart(key)?;
+    let page = q.page(0)?;
+    assert_eq!(page.len(), 60);
+    assert_eq!(page.last().map(|o| o.track.id), Some(2));
+    assert_eq!(
+        page.iter().take(4).map(|o| o.track.id).collect::<Vec<_>>(),
+        [1, 57, 56, 2]
+    );
+    let state = PlaybackState {
+        current_position: Some(0),
+        seek_ms: 231,
+        ..Default::default()
+    };
+    q.save(&state, Some(page[0].id))?;
+    cli.confirm(&state)?;
+    let (restored, state) = ActiveQueue::restore(Database::open(config.db_path())?)?
+        .ok_or_else(|| SpotibeeError::Queue("sem sessão".into()))?;
+    assert_eq!(state.seek_ms, 231);
+    assert_eq!(restored.page(0)?[1].track.id, 57);
+    assert_eq!(lib.capture_queue(QueueSource::Resume)?.page(2, 0)?[1].id, 2);
+    Ok(())
+}
+
+#[test]
+fn inteligente_mosaico_total_filtro_e_favoritas() -> Result<()> {
+    let lib = catalog()?;
+    lib.db.conn().execute_batch("INSERT INTO artwork VALUES(1,'a','image/png',1,1,1,'a.png',0),(2,'b','image/png',1,1,1,'b.png',0);
+        UPDATE tracks SET artwork_id=CASE id WHEN 1 THEN 1 ELSE 2 END;INSERT INTO favorites VALUES(2,1),(3,1);")?;
+    let rule = SmartRule::parse(r#"{"version":1,"rule":{"favorite":true}}"#)?;
+    let id = lib.create_smart("Curtidas", None, &rule)?.key.id;
+    let source = Collection::Playlist(id);
+    assert_eq!(lib.collection_page(&source, "legada", 10, 0)?.0, 1);
+    assert_eq!(
+        lib.playlist_covers(id)?,
+        [PathBuf::from("b.png"), PathBuf::from("a.png")]
+    );
+    assert_eq!(lib.playlist_by_id(id)?.map(|p| p.track_count), Some(3));
+    let batch = crate::Batch {
+        source: source.clone(),
+        query: String::new(),
+        selection: crate::Selection::new(3, 0..1),
+    };
+    lib.freeze_batch(&batch, lib.view_revision()?)?;
+    lib.db
+        .conn()
+        .execute("DELETE FROM favorites WHERE track_id=2", [])?;
+    assert_eq!(lib.collection_page(&source, "", 10, 0)?.0, 2);
+    assert!(
+        lib.apply_batch(&batch, crate::BatchAction::Favorite)
+            .is_err()
+    );
+    assert_eq!(lib.collection_page(&source, "", 10, 0)?.0, 2);
+    lib.db
+        .conn()
+        .execute("UPDATE playlists SET artwork_id=1 WHERE id=?1", [id])?;
+    assert_eq!(lib.playlist_covers(id)?, [PathBuf::from("a.png")]);
+    Ok(())
+}
+
+#[test]
+fn inteligente_primeira_abertura_invalida_preserva_sessao() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = AppConfig::from_base_dir(dir.path());
+    let mut lib = LibraryService::open(&config)?;
+    lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
+    INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+    VALUES(1,1,'primeira',1,1,'a',1,'A',1000,'wav',1,1),(2,1,'segunda',1,1,'b',1,'B',1000,'wav',1,1);
+    INSERT INTO desktop_queue VALUES(21,0,0,2,NULL,0);
+    INSERT INTO desktop_session VALUES(1,21,456,0.4,'off',NULL,0);")?;
+    let previous = dir.path().join("anterior.wav");
+    crate::audio::decoder::tests::write_wav(&previous, 48000, 1.);
+    lib.db.conn().execute(
+        "UPDATE tracks SET path=?1 WHERE id=2",
+        [previous.to_string_lossy()],
+    )?;
+    let broken = dir.path().join("broken.wav");
+    std::fs::write(&broken, b"erro de abertura")?;
+    lib.db.conn().execute(
+        "UPDATE tracks SET path=?1 WHERE id=1",
+        [broken.to_string_lossy()],
+    )?;
+    let def = SmartRule::parse(r#"{"version":1,"rule":"available"}"#)?;
+    let key = lib.create_smart("Falha", None, &def)?.key;
+    lib.save_playback_session(
+        &[2],
+        &PlaybackState {
+            current_position: Some(0),
+            seek_ms: 123,
+            ..Default::default()
+        },
+    )?;
+    assert!(
+        LibraryService::open(&config)?
+            .capture_queue(crate::QueueSource::Playlist("Falha"))
+            .is_err()
+    );
+    assert_eq!(lib.load_playback_state()?.seek_ms, 123);
+    let player = crate::PlayerController::new(0.)?;
+    player.restore_desktop(config.clone())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while player.snapshot().current_track.is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let first = lib
+        .get_track_summary(1)?
+        .ok_or_else(|| SpotibeeError::NotFound("A".into()))?;
+    player.play_catalog(
+        config,
+        Collection::Playlist(key.id),
+        String::new(),
+        first,
+        0,
+        2,
+    )?;
+    while !matches!(player.try_recv_event()?, Some(crate::PlayerEvent::Error(_))) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(player.snapshot().current_track.map(|t| t.id), Some(2));
+    assert_eq!(player.snapshot().status, crate::PlaybackStatus::Paused);
+    Ok(())
+}

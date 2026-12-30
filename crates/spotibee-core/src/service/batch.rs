@@ -131,6 +131,12 @@ pub(crate) fn capture(
         };
     };
     let snapshot = s.snapshot.get().ok_or_else(stale)?;
+    if let Collection::Playlist(id) = source.base()
+        && super::smart::dynamic(conn, *id)?
+        && snapshot.revision != revision(conn)?
+    {
+        return Err(stale());
+    }
     if snapshot.source.base() != source.base() || snapshot.query != filter || s.count() == 0 {
         return Err(stale());
     }

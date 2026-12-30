@@ -13,6 +13,13 @@ pub struct SmartEvaluation {
 }
 
 impl SmartEvaluation {
+    pub(super) fn valid(&self, conn: &Connection) -> Result<bool> {
+        Ok(batch::revision(conn)? == self.revision
+            && conn.query_row("SELECT token=?1 FROM smart_token", [self.token], |r| {
+                r.get::<_, bool>(0)
+            })?)
+    }
+
     pub fn expired(&self, now: i64) -> bool {
         now < self.reference || self.expires.is_some_and(|time| time <= now)
     }
@@ -126,11 +133,7 @@ impl LibraryService {
         offset: usize,
     ) -> Result<(usize, Vec<LibraryTrack>)> {
         let tx = self.db.conn().unchecked_transaction()?;
-        if view.revision != batch::revision(&tx)?
-            || !tx.query_row("SELECT token=?1 FROM smart_token", [view.token], |r| {
-                r.get::<_, bool>(0)
-            })?
-        {
+        if !view.valid(&tx)? {
             return Err(SpotibeeError::InvalidInput(
                 "avaliação desatualizada, recarregue a playlist".into(),
             ));

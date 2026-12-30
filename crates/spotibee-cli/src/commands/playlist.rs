@@ -45,7 +45,11 @@ pub fn run(library: &LibraryService, action: PlaylistAction) -> Result<()> {
                     "{:>5}  {:<28}  {:>6}  {}",
                     pl.id,
                     pl.name,
-                    pl.track_count,
+                    if pl.is_smart {
+                        "dinâmica".into()
+                    } else {
+                        pl.track_count.to_string()
+                    },
                     pl.description.as_deref().unwrap_or("-")
                 );
             }
