@@ -280,6 +280,12 @@ fn passagem_revogada_descarta_influencia_da_candidata_no_filtro() {
     let mut w = AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
     let (device, mut consumer) = AudioOutput::simulated();
     w.output = Some(device);
+    w.eq_settings = crate::EqSettings {
+        enabled: true,
+        curve: crate::EqCurve::default().band(125, 12.).unwrap(),
+    };
+    w.reset_eq();
+
     w.queue = PlaybackQueue::new(vec![a.clone(), b.clone()], 0);
     let d = AudioDecoder::open(&a.path, 0).unwrap();
     w.converter = Some(PcmConverter::for_output(d.spec(), 48000, 2).unwrap());
@@ -321,6 +327,11 @@ fn passagem_revogada_descarta_influencia_da_candidata_no_filtro() {
 
 #[test]
 fn ganho_troca_no_frame_exato_e_nao_altera_volume_ou_historico() {
+    ganho_e_eq(false);
+    ganho_e_eq(true);
+}
+
+fn ganho_e_eq(enabled: bool) {
     use crate::{GainMode, ReplayGain, audio::gain::GainStage};
     let tmp = tempfile::tempdir().unwrap();
     let mut a = track(1, "A");
@@ -334,6 +345,12 @@ fn ganho_troca_no_frame_exato_e_nao_altera_volume_ou_historico() {
     let mut w = AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
     let (device, mut consumer) = AudioOutput::simulated();
     w.output = Some(device);
+    w.eq_settings = crate::EqSettings {
+        enabled,
+        curve: crate::EqCurve::default().band(125, 3.).unwrap(),
+    };
+    w.reset_eq();
+
     w.queue = PlaybackQueue::single(a.clone(), 0, 2);
     let d = AudioDecoder::open(&a.path, 0).unwrap();
     w.converter = Some(PcmConverter::for_output(d.spec(), 48000, 2).unwrap());
@@ -373,12 +390,13 @@ fn ganho_troca_no_frame_exato_e_nao_altera_volume_ou_historico() {
     }
     let mut data = [0.; 960];
     write_audio_callback(&mut data, &mut consumer, &clock, 2);
-    assert!(
-        data[..240]
-            .iter()
-            .all(|&x| x == 0.25 * choice(-6.).level().factor)
-    );
-    assert!(data[240..].iter().all(|&x| x == 0.3125));
+    let mut expected = [0.3125; 960];
+    expected[..240].fill(0.25 * choice(-6.).level().factor);
+    crate::Equalizer::new(48000, 2, w.eq_settings)
+        .unwrap()
+        .process(&mut expected)
+        .unwrap();
+    assert_eq!(data, expected);
     assert_eq!(clock.played_frames(), 360);
     w.synchronize_transition();
     assert_eq!(w.gain.choice, choice(6.));
@@ -390,4 +408,128 @@ fn ganho_troca_no_frame_exato_e_nao_altera_volume_ou_historico() {
     assert!(rx.try_recv().is_err());
     assert_eq!(clock.volume(), 1.);
     assert_eq!(clock.metrics().underruns, 0);
+}
+
+fn settings(db: f32) -> crate::EqSettings {
+    crate::EqSettings {
+        enabled: true,
+        curve: crate::EqCurve::new(db, [0.; 10]).unwrap(),
+    }
+}
+
+#[test]
+fn eq_mil_ajustes_pausa_e_reconexao() {
+    let tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+    split(tmp.path(), 48000, &[4096; 48000]);
+    let mut a = track(1, "A");
+    a.path = tmp.path().into();
+    let (events, rx) = mailbox::channel();
+    let clock = Arc::new(SharedAudioAtomics::new(1.));
+    let mut w = AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
+    let (device, mut input) = AudioOutput::simulated();
+    w.queue = PlaybackQueue::single(a, 0, 1);
+    w.install_output(device, 0).unwrap();
+    w.status = PlaybackStatus::Playing;
+    let mut samples = [0f32; 96];
+    let mut times = Vec::new();
+    let mut peak = 0f32;
+    let mut last = 0.125;
+    for i in 0..1000 {
+        let start = Instant::now();
+        let target = settings(if i % 2 == 0 { -12. } else { 12. });
+        w.handle_command(PlayerCommand::Eq(target));
+        times.push(start.elapsed());
+        w.pcm_buf = vec![0.125; 96];
+        w.pcm_offset = 0;
+        assert_eq!(w.push_pending_to_ring(), 96);
+        write_audio_callback(&mut samples, &mut input, &clock, 2);
+        for &x in &samples {
+            peak = peak.max((x - last).abs());
+            last = x;
+        }
+        assert!(samples.iter().all(|x| x.is_finite()));
+    }
+    times.sort();
+    eprintln!(
+        "elapsed p95 comando no produtor {:?}, maior salto {peak}",
+        times[949]
+    );
+    assert!(peak < 0.00053);
+    assert_eq!(clock.metrics().media_frames, 48000);
+    assert_eq!(clock.metrics().missing_frames, 0);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(w.execution, 0);
+    w.handle_command(PlayerCommand::Eq(settings(-3.)));
+    w.pcm_buf = vec![0.125; 96];
+    w.pcm_offset = 0;
+    w.push_pending_to_ring();
+    write_audio_callback(&mut samples, &mut input, &clock, 2);
+    assert!(w.ui_state.lock().unwrap().eq.at(48048).target.is_some());
+    w.handle_command(PlayerCommand::Pause);
+    w.handle_command(PlayerCommand::Eq(settings(-6.)));
+    w.pump_audio();
+    write_audio_callback(&mut samples, &mut input, &clock, 2);
+    assert_eq!(samples, [0.; 96]);
+    assert_eq!(clock.metrics().media_frames, 48048);
+    let (mut replacement, mut fresh) = AudioOutput::simulated();
+    replacement.sample_rate = 32000;
+    w.install_output(replacement, 0).unwrap();
+    assert_eq!(w.status, PlaybackStatus::Paused);
+    w.handle_command(PlayerCommand::Resume(clock.epoch()));
+    w.pcm_buf = vec![0.125; 96];
+    w.push_pending_to_ring();
+    write_audio_callback(&mut samples, &mut fresh, &clock, 2);
+    assert!((samples[0] - 0.125 * 10f32.powf(-0.3)).abs() < 1e-6);
+}
+
+#[test]
+fn eq_transicao_completa_e_ultimo_alvo() {
+    let mut filter = crate::audio::eq::LiveEq::new(48000, 2, Default::default(), 0).unwrap();
+    filter.select(settings(6.));
+    let mut signal = [1.; 960];
+    filter.process(&mut signal).unwrap();
+    assert!((signal[959] - (1. + 10f32.powf(0.3)) / 2.).abs() < 1e-6);
+    filter.select(settings(-12.));
+    filter.select(settings(-3.));
+    let mut signal = vec![1.; 2880];
+    filter.process(&mut signal).unwrap();
+    assert_eq!(signal[959], 10f64.powf(0.3) as f32);
+    assert!((signal[2879] - 10f32.powf(-0.15)).abs() < 1e-6);
+    filter.select(Default::default());
+    signal.fill(1.);
+    filter.process(&mut signal).unwrap();
+    assert!(signal[1920..].iter().all(|x| x.to_bits() == 1f32.to_bits()));
+}
+
+#[test]
+fn eq_relogio_separa_anel_da_rampa() {
+    use crate::audio::eq::{LiveEq, Timeline};
+    let mut stage = LiveEq::new(48000, 2, Default::default(), 0).unwrap();
+    let mut timeline = Timeline::default();
+    stage.process(&mut vec![0.25; 48000]).unwrap();
+    stage.select(settings(6.));
+    stage.process(&mut [0.25; 1920]).unwrap();
+    stage.publish(&mut timeline, 0);
+    assert_eq!(timeline.at(0).queued_frames, 24000);
+    assert_eq!(timeline.at(24000).target, None);
+    assert_eq!(timeline.at(24001).target, Some(settings(6.)));
+    assert_eq!(timeline.at(24960).active, settings(6.));
+    let (tx, rx) = mpsc::channel();
+    let player = PlayerController::with_command_listener(0., move || {
+        let _ = tx.send(Instant::now());
+    })
+    .unwrap();
+    let mut series = Vec::new();
+    for i in 0..1000 {
+        let c = settings(if i % 2 == 0 { 12. } else { -12. });
+        let start = Instant::now();
+        player.set_equalizer(c).unwrap();
+        series.push(rx.recv_timeout(Duration::from_secs(2)).unwrap() - start);
+        assert_eq!(player.equalizer().requested, c);
+    }
+    series.sort();
+    eprintln!(
+        "elapsed p95 até confirmação {:?}, anel cheio 500 ms, rampa 20 ms",
+        series[949]
+    );
 }

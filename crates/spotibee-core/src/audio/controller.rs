@@ -1,4 +1,5 @@
 mod gain;
+use super::eq::{LiveEq, Timeline as EqTimeline};
 mod preparation;
 #[cfg(test)]
 mod preparation_tests;
@@ -32,6 +33,7 @@ const RING_WAIT_MS: u64 = 5;
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
     Gain(crate::GainMode),
+    Eq(crate::EqSettings),
     Preview(Sender<preview::PreviewResult>),
     Freeze(Sender<Result<bool>>),
     RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState, bool)>),
@@ -137,6 +139,7 @@ fn resolve_step(
 #[derive(Debug, Clone)]
 struct SharedUiState {
     gains: Arc<gain::Timeline>,
+    eq: Arc<EqTimeline>,
     sequence: u64,
     status: PlaybackStatus,
     current_track: Option<TrackSummary>,
@@ -156,6 +159,7 @@ impl Default for SharedUiState {
             status: PlaybackStatus::Stopped,
             sequence: 0,
             gains: Default::default(),
+            eq: Default::default(),
             current_track: None,
             queue_index: None,
             occurrence_id: None,
@@ -195,6 +199,15 @@ impl PlayerController {
         Self::spawn(initial_volume, Default::default(), on_processed)
     }
 
+    pub fn set_equalizer(&self, settings: crate::EqSettings) -> Result<()> {
+        self.send(PlayerCommand::Eq(settings))
+    }
+
+    pub fn equalizer(&self) -> crate::EqState {
+        let ui = self.ui_state.lock().unwrap_or_else(|e| e.into_inner());
+        ui.eq.at(self.atomics.metrics().media_frames)
+    }
+
     pub fn with_equalizer(initial_volume: f32, settings: crate::EqSettings) -> Result<Self> {
         Self::spawn(initial_volume, settings, || {})
     }
@@ -218,6 +231,7 @@ impl PlayerController {
             .spawn(move || {
                 let mut engine = AudioWorker::new(cmd_rx, event_tx, worker_atomics, worker_state);
                 engine.eq_settings = settings;
+                engine.reset_eq();
                 engine.run(on_processed);
             })
             .map_err(|err| {
@@ -877,7 +891,7 @@ struct AudioWorker {
     watchdog: recovery::Watchdog,
     opening: Arc<std::sync::atomic::AtomicBool>,
     eq_settings: crate::EqSettings,
-    eq: Option<crate::Equalizer>,
+    eq: Option<LiveEq>,
     gain_mode: crate::GainMode,
     gain: crate::audio::gain::GainStage,
     gain_query: Option<gain::Pending>,
@@ -990,7 +1004,8 @@ impl AudioWorker {
                     (
                         Some(PlayerCommand::SetVolume(_)),
                         PlayerCommand::SetVolume(_)
-                    ) | (Some(PlayerCommand::SeekMs(_)), PlayerCommand::SeekMs(_))
+                    ) | (Some(PlayerCommand::Eq(_)), PlayerCommand::Eq(_))
+                        | (Some(PlayerCommand::SeekMs(_)), PlayerCommand::SeekMs(_))
                 ) && let Some(prev) = pending.take()
                 {
                     self.handle_command(prev);
@@ -1085,6 +1100,19 @@ impl AudioWorker {
             self.preparation.cancel();
         }
         match cmd {
+            PlayerCommand::Eq(settings) => {
+                self.eq_settings = settings;
+                if let Some(eq) = &mut self.eq {
+                    eq.select(settings);
+                }
+                if let Some(step) = &mut self.transition
+                    && let Some(eq) = &mut step.eq
+                {
+                    eq.select(settings);
+                }
+                let mut ui = self.ui_state.lock().unwrap_or_else(|e| e.into_inner());
+                Arc::make_mut(&mut ui.eq).requested = settings;
+            }
             PlayerCommand::Gain(mode) => self.select_gain(mode),
             PlayerCommand::Preview(reply) => self.preview(reply),
             PlayerCommand::RetryOutput => self.retry_output(),
@@ -1761,13 +1789,32 @@ impl AudioWorker {
 
     fn reset_eq(&mut self) {
         self.eq = None;
-        if self.eq_settings.enabled
-            && let Some(out) = &self.output
-        {
-            match crate::Equalizer::new(out.sample_rate, out.channels, self.eq_settings) {
+        self.ui_state.lock().unwrap_or_else(|e| e.into_inner()).eq = Arc::new(EqTimeline::new(
+            self.eq_settings,
+            self.output.as_ref().map(|o| o.sample_rate),
+        ));
+        if let Some(out) = &self.output {
+            match LiveEq::new(
+                out.sample_rate,
+                out.channels,
+                self.eq_settings,
+                self.atomics.metrics().media_frames,
+            ) {
                 Ok(eq) => self.eq = Some(eq),
                 Err(e) => self.report(FailureKind::Output, e.to_string(), true),
             }
+        }
+    }
+
+    fn publish_eq(&mut self) {
+        if let Some(eq) = &mut self.eq
+            && eq.changed()
+        {
+            let mut ui = self.ui_state.lock().unwrap_or_else(|e| e.into_inner());
+            eq.publish(
+                Arc::make_mut(&mut ui.eq),
+                self.atomics.metrics().media_frames,
+            );
         }
     }
 
@@ -1803,6 +1850,7 @@ impl AudioWorker {
         }
         chunk.commit_all();
         self.pcm_offset += to_write;
+        self.publish_eq();
         if let Some(e) = failure {
             self.report(FailureKind::Output, e.to_string(), true);
         }
@@ -1849,6 +1897,7 @@ impl AudioWorker {
         self.tail_finished = false;
         self.decoder_eof = false;
         self.reset_gain_clock();
+        self.reset_eq();
         self.set_status(PlaybackStatus::Stopped);
 
         if notify_ended {

@@ -3,6 +3,9 @@
 use std::f64::consts::{SQRT_2, TAU};
 
 use crate::{Result, SpotibeeError};
+mod live;
+pub use live::EqState;
+pub(crate) use live::{LiveEq, Timeline};
 
 #[cfg(test)]
 mod tests;

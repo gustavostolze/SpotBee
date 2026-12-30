@@ -8,7 +8,7 @@ pub(super) struct Transition {
     next: Prepared,
     converter: PcmConverter,
     gain: GainStage,
-    eq: Option<crate::Equalizer>,
+    pub(super) eq: Option<LiveEq>,
     eq_error: Option<SpotibeeError>,
     block: Vec<f32>,
     tail: usize,
@@ -27,7 +27,7 @@ impl Transition {
         out: &AudioOutput,
         late: bool,
         mut gain: GainStage,
-        mut eq: Option<crate::Equalizer>,
+        mut eq: Option<LiveEq>,
     ) -> Result<Self> {
         let t = &next.target;
         let last = next.end && final_item(t.index, t.total, t.repeat_mode);
@@ -137,6 +137,7 @@ impl AudioWorker {
         self.converter = Some(step.converter);
         self.gain = step.gain;
         self.eq = step.eq;
+        self.publish_eq();
         if let Some(e) = step.eq_error {
             self.report(FailureKind::Output, e.to_string(), true);
         }

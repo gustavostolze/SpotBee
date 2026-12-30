@@ -564,3 +564,9 @@ A migração 0016 separa os modos da CLI e do desktop da sessão de reprodução
 `EqCurve` aceita valores finitos de −12 a +12 dB para pré-ganho e centros de 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000 e 16000 Hz. `PlayerController::with_equalizer` inicia com uma curva. O padrão continua desligado. O produtor aplica pré-ganho e biquads de pico com Q √2, depois do ReplayGain e antes do buffer de saída. A memória é independente por canal. A passagem natural usa uma cópia especulativa do filtro. O caminho neutro preserva os bits do PCM.
 
 Os filtros mantêm estados e coeficientes em f64 e verificam estabilidade pelo critério de Jury. Suspender centros em Nyquist ou acima dele e bandas instáveis. Em falha aritmética, desarmar o filtro e informar o erro. `Equalizer::margin` estima reforço nos centros e em malha logarítmica com refinamento local. Sugere atenuação em dB inteiros até 12 e informa eventual excesso, sem alterar a curva ou garantir ausência de saturação.
+
+### 3.4.2 · EQ durante a reprodução
+
+`PlayerController::set_equalizer` recebe a configuração inteira. Uma alteração entra no primeiro trecho editável, sem limpar o anel. O produtor aquece o segundo conjunto com os últimos 20 ms de entrada após ReplayGain, limitados a 65536 amostras em frames completos. Mistura as saídas com pesos lineares complementares em 20 ms e guarda só o próximo alvo mais recente. O relógio de `equalizer()` distingue configuração solicitada, ativa, em transição e frames enfileirados antes da troca.
+
+A pausa congela o avanço. Na preparação de outra ocorrência os filtros e o histórico avançam em cópia e só substituem o estado corrente na confirmação. Salto, navegação descontínua, reabertura de saída e parada descartam a memória anterior. Nunca prolongar a faixa para completar a rampa.
