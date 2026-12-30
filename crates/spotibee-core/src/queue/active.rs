@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 pub(crate) struct ActiveQueue {
     db: Database,
     pub index: usize,
+    pub resume_next: bool,
     len: usize,
     dirty: bool,
     saved_history: i64,
@@ -56,6 +57,7 @@ impl ActiveQueue {
             )?
         };
         let current = Self {
+            resume_next: false,
             db,
             index,
             len,
@@ -137,7 +139,20 @@ impl ActiveQueue {
         self.current()
     }
 
-    /// Chamado somente após a abertura bem-sucedida do decoder e da saída.
+    /// Registro único pelo leitor do desktop, serializado com salvamento e navegação.
+    pub fn record_start(&mut self, start: crate::PlaybackStart) -> Result<()> {
+        let id = start
+            .occurrence
+            .ok_or_else(|| SpotibeeError::Queue("início sem ocorrência".into()))?;
+        if start.index != self.index || self.current()?.active_id != Some(id) {
+            return Err(SpotibeeError::Queue("início fora do cursor".into()));
+        }
+        let track = self.track_id()?;
+        self.played(id)?;
+        library_repo::increment_play_count(self.db.conn(), track)
+    }
+
+    /// Histórico de navegação independe do número de repetições.
     pub fn played(&mut self, id: i64) -> Result<()> {
         let tx = self.db.conn().unchecked_transaction()?;
         if tx.query_row(
@@ -344,6 +359,28 @@ impl ActiveQueue {
         self.dirty = true;
         self.len += n;
         self.current()
+    }
+
+    pub(crate) fn edit_at<T>(
+        &mut self,
+        anchor: Option<(usize, i64)>,
+        apply: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let Some((index, id)) = anchor else {
+            return apply(self);
+        };
+        if !self.db.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM active WHERE position=?1 AND id=?2)",
+            params![index, id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(SpotibeeError::Queue("reserva de fila vencida".into()));
+        }
+        let current = self.index;
+        self.index = index;
+        let result = apply(self);
+        self.index = current;
+        result
     }
 
     fn insertion_position(&self, next: bool) -> Result<usize> {
@@ -993,5 +1030,89 @@ mod tests {
         }
         q.remove(1).unwrap();
         assert!(q.preview(RepeatMode::All).unwrap().is_none());
+    }
+
+    #[test]
+    fn inicio_unico_por_execucao_e_historico_por_ocorrencia() {
+        let mut q = ActiveQueue::prepare(catalog(3), Some(""), 0, 1).unwrap();
+        let mut cursor = crate::StartCursor::default();
+        for execution in [1, 1, 2, 1, 2] {
+            let start = crate::PlaybackStart {
+                execution,
+                index: 0,
+                session: 7,
+                occurrence: Some(1),
+            };
+            if cursor.accept(start) {
+                q.record_start(start).unwrap();
+            }
+        }
+        assert_eq!(q.history, 1);
+        let (n, has_date): (u32, bool) =
+            q.db.conn()
+                .query_row(
+                    "SELECT play_count,last_played_at IS NOT NULL FROM tracks WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+        assert_eq!((n, has_date), (2, true));
+        assert!(q.next(RepeatMode::Off, false).unwrap());
+        q.record_start(crate::PlaybackStart {
+            execution: 3,
+            index: 1,
+            session: 7,
+            occurrence: Some(2),
+        })
+        .unwrap();
+        q.previous().unwrap();
+        assert_eq!(q.index, 0);
+    }
+
+    #[test]
+    fn inicio_pendente_preserva_ordem_reservada_em_pausa_e_reabertura() {
+        let mut q = ActiveQueue::prepare(catalog(4), Some(""), 0, 1).unwrap();
+        q.played(1).unwrap();
+        let id = q
+            .preview(RepeatMode::Off)
+            .unwrap()
+            .unwrap()
+            .active_id
+            .unwrap();
+        q.edit_at(Some((1, id)), |q| q.insert(4, true)).unwrap();
+        assert_eq!(q.index, 0);
+        q.resume_next = true;
+        let state = crate::PlaybackState {
+            current_position: Some(0),
+            seek_ms: 1000,
+            ..Default::default()
+        };
+        q.save(&state, Some(1)).unwrap();
+        let (mut q, saved) = reopen(q);
+        assert_eq!(saved, state);
+        assert!(q.resume_next);
+        assert_eq!(q.history, 1);
+        assert!(q.next(RepeatMode::Off, false).unwrap());
+        assert_eq!(q.track_id().unwrap(), 2);
+        assert_eq!(
+            q.preview(RepeatMode::Off)
+                .unwrap()
+                .unwrap()
+                .current()
+                .unwrap()
+                .id,
+            4
+        );
+        assert!(q.save(&state, Some(id)).is_err());
+        q.resume_next = false;
+        let state = crate::PlaybackState {
+            current_position: Some(1),
+            seek_ms: 7,
+            ..Default::default()
+        };
+        q.save(&state, Some(id)).unwrap();
+        let (q, saved) = reopen(q);
+        assert!(!q.resume_next);
+        assert_eq!(saved, state);
     }
 }

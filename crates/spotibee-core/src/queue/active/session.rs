@@ -20,6 +20,9 @@ impl ActiveQueue {
             Ok(())
         };
         check()?;
+        if current.is_some() && state.current_position.is_some_and(|i| i != self.index) {
+            return Err(SpotibeeError::Queue("índice diverge da ocorrência".into()));
+        }
         let tx = self.db.conn().unchecked_transaction()?;
         if let Some(id) = current
             && !tx.query_row(
@@ -49,6 +52,15 @@ impl ActiveQueue {
         }
         tx.execute("INSERT OR REPLACE INTO desktop_session(id,current_id,seek_ms,volume,repeat_mode,seed,history)
             VALUES(1,?1,?2,?3,?4,?5,?6)",params![current,if current.is_some() {state.seek_ms} else {0},state.volume,state.repeat_mode.as_str(),self.seed,self.history])?;
+        tx.execute("DELETE FROM pending_advance WHERE client='desktop'", [])?;
+        if self.resume_next
+            && let Some(id) = current
+        {
+            tx.execute(
+                "INSERT INTO pending_advance SELECT 'desktop',id,track_id FROM active WHERE id=?1",
+                [id],
+            )?;
+        }
         check()?;
         tx.commit()?;
         self.dirty = false;
@@ -95,6 +107,7 @@ impl ActiveQueue {
                 )
                 .optional()?,
         };
+        let resume_next=same.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_advance p JOIN active a ON a.id=p.cursor AND a.track_id=p.track_id WHERE p.client='desktop' AND a.id=?1)",[old_id],|r|r.get::<_,bool>(0))?;
         tx.commit()?;
         let state = PlaybackState {
             current_position,
@@ -104,6 +117,7 @@ impl ActiveQueue {
             shuffle: seed.is_some(),
         };
         let mut queue = Self {
+            resume_next,
             db,
             index: current_position.unwrap_or(len),
             len,

@@ -58,7 +58,18 @@ impl LibraryService {
                         |r| r.get::<_, usize>(0),
                     )?;
                     if old == cursor {
-                        seek_ms = state.seek_ms;
+                        let ended=tx.query_row("SELECT EXISTS(SELECT 1 FROM pending_advance p JOIN captured c ON c.old_position=p.cursor AND c.track_id=p.track_id WHERE client='cli' AND cursor=?1)",[cursor],|r|r.get::<_,bool>(0))?;
+                        if ended {
+                            start = crate::queue::next_index(
+                                Some(start),
+                                count,
+                                state.repeat_mode,
+                                false,
+                            )
+                            .ok_or_else(|| SpotibeeError::Queue("Reprodução concluída".into()))?;
+                        } else {
+                            seek_ms = state.seek_ms;
+                        }
                     }
                 }
                 count
@@ -140,7 +151,7 @@ impl SessionQueue {
             .ok_or_else(|| SpotibeeError::NotFound(format!("faixa {id} indisponível")))
     }
 
-    /// Confirmar no primeiro TrackChanged, depois da abertura de arquivo e saída.
+    /// Confirmar no primeiro TrackChanged, após a entrega de mídia.
     pub fn confirm(&self, state: &PlaybackState) -> Result<()> {
         let mut db = self.database()?;
         let tx = db.conn_mut().transaction()?;
@@ -157,6 +168,17 @@ impl SessionQueue {
 
     pub fn record_play(&self, id: i64) -> Result<()> {
         library_repo::increment_play_count(self.database()?.conn(), id)
+    }
+
+    pub fn save_at_exit(&self, state: &PlaybackState, ended: bool) -> Result<()> {
+        let mut db = self.database()?;
+        let tx = db.conn_mut().transaction()?;
+        queue_repo::save_playback_state(&tx, state)?;
+        if ended && let Some(index) = state.current_position {
+            tx.execute("INSERT OR REPLACE INTO pending_advance SELECT 'cli',position,track_id FROM captured WHERE position=?1",[index])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_state(&self, state: &PlaybackState) -> Result<()> {
@@ -277,5 +299,48 @@ mod tests {
             let q = lib.capture_queue(QueueSource::Resume).unwrap();
             assert_eq!((q.start, q.seek_ms), (index, ms));
         }
+    }
+
+    #[test]
+    fn inicio_pendente_na_cli_retoma_proxima_sem_repetir_a_anterior() {
+        let mut lib = catalog();
+        lib.save_playback_session(
+            &[1, 2, 1],
+            &PlaybackState {
+                current_position: Some(0),
+                seek_ms: 1000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        lib.db
+            .conn()
+            .execute("INSERT INTO pending_advance VALUES('cli',0,1)", [])
+            .unwrap();
+        let session = lib.capture_queue(QueueSource::Resume).unwrap();
+        assert_eq!(
+            (session.start, session.first.id, session.seek_ms),
+            (1, 2, 0)
+        );
+        session
+            .save_at_exit(
+                &PlaybackState {
+                    current_position: Some(1),
+                    seek_ms: 7,
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .database()
+                .unwrap()
+                .conn()
+                .query_row("SELECT count(*) FROM pending_advance", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
     }
 }

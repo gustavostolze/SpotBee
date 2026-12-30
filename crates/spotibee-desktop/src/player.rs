@@ -9,6 +9,7 @@ use spotibee_core::{
 use crate::catalog::Catalog;
 
 pub struct Player {
+    starts: spotibee_core::StartCursor,
     origin: Option<spotibee_core::Collection>,
     last_save: Instant,
     pub queue: QueuePage,
@@ -32,6 +33,7 @@ impl Player {
             PlayerController::with_command_listener(0.7, move || ctx.request_repaint())?;
         controller.restore_desktop(config)?;
         Ok(Self {
+            starts: Default::default(),
             origin: None,
             last_save: Instant::now(),
             queue: QueuePage::default(),
@@ -88,7 +90,10 @@ impl Player {
         let mut save = false;
         loop {
             match self.controller.try_recv_event() {
-                Ok(Some(PlayerEvent::TrackChanged { track, .. })) => {
+                Ok(Some(PlayerEvent::TrackChanged { track, start, .. })) => {
+                    if !self.starts.accept(start) {
+                        continue;
+                    }
                     self.queue = QueuePage {
                         reveal: true,
                         ..Default::default()

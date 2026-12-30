@@ -28,6 +28,9 @@ pub struct OutputMetrics {
 pub struct SharedAudioAtomics {
     volume_bits: AtomicU32,
     paused: AtomicBool,
+    writing: AtomicBool,
+    sequence: AtomicU64,
+    previous_frames: AtomicU64,
     cancelled: AtomicBool,
     output_epoch: AtomicU64,
     flushing: AtomicBool,
@@ -46,6 +49,9 @@ impl SharedAudioAtomics {
         Self {
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 2.0).to_bits()),
             paused: AtomicBool::new(false),
+            writing: AtomicBool::new(false),
+            sequence: AtomicU64::new(0),
+            previous_frames: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             output_epoch: AtomicU64::new(0),
             flushing: AtomicBool::new(false),
@@ -78,7 +84,7 @@ impl SharedAudioAtomics {
     pub fn metrics(&self) -> OutputMetrics {
         OutputMetrics {
             callbacks: self.callbacks.load(Ordering::Relaxed),
-            media_frames: self.media_frames.load(Ordering::Relaxed),
+            media_frames: self.media_frames.load(Ordering::Acquire),
             underruns: self.underruns.load(Ordering::Relaxed),
             missing_frames: self.missing_frames.load(Ordering::Relaxed),
             stream_errors: self.stream_errors.load(Ordering::Relaxed),
@@ -107,13 +113,30 @@ impl SharedAudioAtomics {
     }
 
     #[inline]
+    pub(super) fn writing(&self) -> bool {
+        self.writing.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn sequence(&self) -> u64 {
+        self.sequence.load(Ordering::Acquire)
+    }
+
+    pub(super) fn frames_for(&self, seq: u64) -> u64 {
+        let frames = self.played_frames();
+        if self.sequence() == seq {
+            frames
+        } else {
+            self.previous_frames.load(Ordering::Acquire)
+        }
+    }
+
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.paused.load(Ordering::SeqCst)
     }
 
     #[inline]
     pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
+        self.paused.store(paused, Ordering::SeqCst);
     }
 
     #[inline]
@@ -340,7 +363,9 @@ pub(super) fn write_audio_callback<T>(
     }
 
     consumer.discard();
+    atomics.writing.store(true, Ordering::SeqCst);
     if atomics.is_paused() || atomics.cancelled() {
+        atomics.writing.store(false, Ordering::SeqCst);
         output.fill(silence);
         return;
     }
@@ -371,6 +396,7 @@ pub(super) fn write_audio_callback<T>(
             break;
         }
     }
+    atomics.writing.store(false, Ordering::SeqCst);
     if written < needed {
         output[written..].fill(silence);
     }

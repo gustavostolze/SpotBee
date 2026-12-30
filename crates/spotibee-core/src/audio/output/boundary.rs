@@ -135,6 +135,10 @@ impl Input {
         match self.remaining {
             Some(tail) if frames > tail => {
                 self.remaining = None;
+                clock
+                    .previous_frames
+                    .store(clock.played_frames() + tail as u64, Ordering::Release);
+                clock.sequence.fetch_add(1, Ordering::AcqRel);
                 clock.set_played_frames((frames - tail) as u64);
                 self.gate.state.store(DELIVERED, Ordering::Release);
             }

@@ -75,6 +75,7 @@ pub fn run_player_loop(
     let mut choosing = None::<Vec<spotibee_core::OutputDevice>>;
     let mut digits = String::new();
     let mut last_rendered = String::new();
+    let mut starts = spotibee_core::StartCursor::default();
     let mut started = false;
     let mut exit_requested = false;
     let mut fatal_error: Option<String> = None;
@@ -82,20 +83,16 @@ pub fn run_player_loop(
     while !exit_requested {
         while let Some(ev) = controller.try_recv_event()? {
             match ev {
-                PlayerEvent::TrackChanged {
-                    track, queue_index, ..
-                } => {
-                    if !started {
-                        let mut state = playback_state(&controller.snapshot(), shuffle);
-                        // Uma faixa curta pode ter acabado antes do consumo do evento.
-                        if state.current_position != Some(queue_index) {
-                            state.current_position = Some(queue_index);
-                            state.seek_ms = 0;
-                        }
-                        queue.confirm(&state)?;
-                        started = true;
-                    }
-                    queue.record_play(track.id)?;
+                PlayerEvent::TrackChanged { start, track, .. } => {
+                    record_start(
+                        queue,
+                        controller,
+                        shuffle,
+                        &mut starts,
+                        &mut started,
+                        start,
+                        track.id,
+                    )?;
                 }
                 PlayerEvent::PlaybackEnded => {
                     exit_requested = true;
@@ -234,6 +231,22 @@ pub fn run_player_loop(
         }
     }
 
+    let ended = controller.freeze_at_exit()?;
+    while let Some(event) = controller.try_recv_event()? {
+        match event {
+            PlayerEvent::TrackChanged { start, track, .. } => record_start(
+                queue,
+                controller,
+                shuffle,
+                &mut starts,
+                &mut started,
+                start,
+                track.id,
+            )?,
+            PlayerEvent::Error(err) if !err.recoverable => fatal_error = Some(err.message),
+            _ => {}
+        }
+    }
     let final_snap = controller.snapshot();
     let _ = controller.stop();
 
@@ -247,9 +260,35 @@ pub fn run_player_loop(
     }
 
     if started {
-        queue.save_state(&playback_state(&final_snap, shuffle))?;
+        queue.save_at_exit(&playback_state(&final_snap, shuffle), ended)?;
     }
     Ok(())
+}
+
+fn record_start(
+    queue: &SessionQueue,
+    controller: &PlayerController,
+    shuffle: bool,
+    starts: &mut spotibee_core::StartCursor,
+    started: &mut bool,
+    start: spotibee_core::PlaybackStart,
+    track_id: i64,
+) -> Result<()> {
+    let queue_index = start.index;
+    if !starts.accept(start) {
+        return Ok(());
+    }
+    if !*started {
+        let mut state = playback_state(&controller.snapshot(), shuffle);
+        // Uma faixa curta pode ter acabado antes do consumo do evento.
+        if state.current_position != Some(queue_index) {
+            state.current_position = Some(queue_index);
+            state.seek_ms = 0;
+        }
+        queue.confirm(&state)?;
+        *started = true;
+    }
+    Ok(queue.record_play(track_id)?)
 }
 
 fn playback_state(final_snap: &PlaybackSnapshot, shuffle: bool) -> PlaybackState {

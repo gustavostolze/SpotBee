@@ -27,10 +27,7 @@ enum Request {
         offset: usize,
         count: Option<usize>,
     },
-    Detail {
-        id: i64,
-        played: bool,
-    },
+    Detail(i64),
 }
 
 enum Reply {
@@ -303,10 +300,7 @@ impl Catalog {
                                 send(Reply::Warning(err.to_string()));
                             }
                         }
-                        Request::Detail { id, played } => {
-                            if played && let Err(err) = library.record_track_played(id) {
-                                send(Reply::Warning(err.to_string()));
-                            }
+                        Request::Detail(id) => {
                             send(Reply::Detail(
                                 id,
                                 library.get_track_detail(id).map(|d| d.map(Box::new)),
@@ -542,7 +536,7 @@ impl Catalog {
         self.warning = None;
         self.detail_id = Some(id);
         self.detail = None;
-        self.send(Request::Detail { id, played });
+        self.send(Request::Detail(id));
         if played
             && self
                 .view

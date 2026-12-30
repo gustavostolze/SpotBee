@@ -89,7 +89,12 @@ impl QueueManager {
     }
 }
 
-fn next_index(current: Option<usize>, len: usize, mode: RepeatMode, manual: bool) -> Option<usize> {
+pub(crate) fn next_index(
+    current: Option<usize>,
+    len: usize,
+    mode: RepeatMode,
+    manual: bool,
+) -> Option<usize> {
     match current {
         _ if len == 0 => None,
         None => Some(0),

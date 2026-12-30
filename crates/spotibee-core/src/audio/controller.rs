@@ -3,6 +3,7 @@ mod preparation;
 mod preparation_tests;
 mod preview;
 mod recovery;
+mod start;
 mod transition;
 
 use super::devices;
@@ -30,7 +31,8 @@ const RING_WAIT_MS: u64 = 5;
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
     Preview(Sender<preview::PreviewResult>),
-    RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState)>),
+    Freeze(Sender<Result<bool>>),
+    RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState, bool)>),
     SaveDesktop(Option<SaveAck>),
     SessionError(Option<Arc<()>>, String),
     LoadQueue {
@@ -91,9 +93,9 @@ struct SaveAck {
 enum QueueRequest {
     Confirm(Arc<()>, Box<crate::NextOccurrence>),
     Preview(preview::Preview),
-    Save(Arc<()>, PlaybackState, Option<i64>, Option<SaveAck>),
-    Played(i64),
-    Edit(Arc<()>, Edit),
+    Save(Arc<()>, PlaybackState, Option<i64>, bool, Option<SaveAck>),
+    Played(Arc<()>, crate::PlaybackStart),
+    Edit(Arc<()>, Edit, Option<(usize, i64)>),
     Resolve(Step, RepeatMode, Arc<()>),
     Restore(usize, TrackSummary),
     Page(Arc<()>, usize),
@@ -131,6 +133,7 @@ fn resolve_step(
 /// Metadados de snapshot compartilhados apenas entre a thread decodificadora e a UI/CLI (NUNCA o callback `cpal`).
 #[derive(Debug, Clone)]
 struct SharedUiState {
+    sequence: u64,
     status: PlaybackStatus,
     current_track: Option<TrackSummary>,
     queue_index: Option<usize>,
@@ -147,6 +150,7 @@ impl Default for SharedUiState {
     fn default() -> Self {
         Self {
             status: PlaybackStatus::Stopped,
+            sequence: 0,
             current_track: None,
             queue_index: None,
             occurrence_id: None,
@@ -340,7 +344,7 @@ impl PlayerController {
                         continue;
                     }
                     QueueRequest::Save(..)
-                    | QueueRequest::Played(_)
+                    | QueueRequest::Played(..)
                     | QueueRequest::Page(..)
                     | QueueRequest::Edit(..) => {
                         continue;
@@ -503,6 +507,7 @@ impl PlayerController {
         input: Rx<QueueRequest>,
         output: Tx<PlayerCommand>,
     ) {
+        let mut starts = crate::StartCursor::default();
         for request in input {
             let reply = match request {
                 QueueRequest::Confirm(session, t) => {
@@ -534,11 +539,14 @@ impl PlayerController {
                     request.complete(result);
                     continue;
                 }
-                QueueRequest::Save(session, state, id, ack) => {
+                QueueRequest::Save(session, state, id, ended, ack) => {
                     let result = source
                         .as_mut()
                         .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                        .and_then(|q| q.save_before(&state, id, ack.as_ref().map(|a| a.deadline)));
+                        .and_then(|q| {
+                            q.resume_next = ended;
+                            q.save_before(&state, id, ack.as_ref().map(|a| a.deadline))
+                        });
                     if let Some(ack) = ack {
                         let _ = ack.reply.send(result);
                     } else if let Err(err) = result {
@@ -547,11 +555,13 @@ impl PlayerController {
                     }
                     continue;
                 }
-                QueueRequest::Played(id) => {
-                    if let Ok(q) = &mut source
-                        && let Err(e) = q.played(id)
+                QueueRequest::Played(session, start) => {
+                    if starts.accept(start)
+                        && let Ok(q) = &mut source
+                        && let Err(e) = q.record_start(start)
                     {
-                        warn!(error=%e,"falha ao registrar histórico");
+                        let _ =
+                            output.send(PlayerCommand::SessionError(Some(session), e.to_string()));
                     }
                     continue;
                 }
@@ -561,20 +571,22 @@ impl PlayerController {
                     }
                     continue;
                 }
-                QueueRequest::Edit(session, edit) => {
+                QueueRequest::Edit(session, edit, anchor) => {
                     let result = source
                         .as_mut()
                         .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                        .and_then(|q| match edit {
-                            Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
-                            Edit::Collection(source, query, selection, next) => q
-                                .insert_collection(&source, &query, selection.as_deref(), next)
-                                .map(|q| (q, false)),
-                            Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
-                            Edit::Move(id, target, after) => {
-                                q.move_item(id, target, after).map(|q| (q, false))
-                            }
-                            Edit::Remove(id) => q.remove(id),
+                        .and_then(|q| {
+                            q.edit_at(anchor, |q| match edit {
+                                Edit::Insert(id, next) => q.insert(id, next).map(|q| (q, false)),
+                                Edit::Collection(source, query, selection, next) => q
+                                    .insert_collection(&source, &query, selection.as_deref(), next)
+                                    .map(|q| (q, false)),
+                                Edit::Shuffle(seed) => q.shuffle(seed).map(|q| (q, false)),
+                                Edit::Move(id, target, after) => {
+                                    q.move_item(id, target, after).map(|q| (q, false))
+                                }
+                                Edit::Remove(id) => q.remove(id),
+                            })
                         });
                     PlayerCommand::Edited(session, result)
                 }
@@ -638,7 +650,12 @@ impl PlayerController {
                 staged: false,
             };
             if output
-                .send(PlayerCommand::RestoreDesktop(Box::new((nav, queue, state))))
+                .send(PlayerCommand::RestoreDesktop(Box::new((
+                    nav,
+                    queue,
+                    state,
+                    q.resume_next,
+                ))))
                 .is_ok()
             {
                 Self::serve_catalog(Ok(q), input, output);
@@ -651,6 +668,7 @@ impl PlayerController {
     }
 
     pub fn flush_desktop(&self) -> Result<()> {
+        self.freeze_at_exit()?;
         let (tx, rx) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(2);
         self.send(PlayerCommand::SaveDesktop(Some(SaveAck {
@@ -741,7 +759,7 @@ impl PlayerController {
         };
 
         let sample_rate = u64::from(guard.output_sample_rate.max(1));
-        let played_frames = self.atomics.played_frames();
+        let played_frames = self.atomics.frames_for(guard.sequence);
         let position_ms = played_frames
             .saturating_mul(1_000)
             .checked_div(sample_rate)
@@ -834,6 +852,9 @@ struct AudioWorker {
     restored_seek: Option<u64>,
     session_id: u64,
     revision: u64,
+    resume_next: bool,
+    execution: u64,
+    start_at: Option<u64>,
     confirmed: bool,
     running: bool,
 }
@@ -872,6 +893,9 @@ impl AudioWorker {
             restored_seek: None,
             session_id: 0,
             revision: 0,
+            resume_next: false,
+            execution: 0,
+            start_at: None,
             confirmed: false,
             running: true,
         }
@@ -883,7 +907,11 @@ impl AudioWorker {
                 self.stop_playback(false);
                 return;
             }
+            let execution = self.execution;
             self.synchronize_transition();
+            if self.execution != execution {
+                on_processed();
+            }
             if self.watch_output(Instant::now()) {
                 on_processed();
             }
@@ -1025,7 +1053,8 @@ impl AudioWorker {
                     && self.navigation.is_none()
                     && self.queue.current().is_none()
                 {
-                    let (nav, queue, state) = *saved;
+                    let (nav, queue, state, resume_next) = *saved;
+                    self.resume_next = resume_next;
                     let seek = state.seek_ms;
                     self.navigation = Some(nav);
                     self.queue = queue;
@@ -1042,8 +1071,13 @@ impl AudioWorker {
                     let _ = self.event_tx.send(PlayerEvent::QueueChanged);
                 }
             }
+            PlayerCommand::Freeze(ack) => {
+                let result = self.freeze();
+                let _ = ack.send(result);
+            }
             PlayerCommand::SaveDesktop(ack) => {
                 if self.confirmed
+                    && self.start_at.is_none()
                     && let Some(nav) = &self.navigation
                 {
                     let state = PlaybackState {
@@ -1060,7 +1094,13 @@ impl AudioWorker {
                     };
                     if nav
                         .requests
-                        .send(QueueRequest::Save(nav.session.clone(), state, id, ack))
+                        .send(QueueRequest::Save(
+                            nav.session.clone(),
+                            state,
+                            id,
+                            self.waiting_next(),
+                            ack,
+                        ))
                         .is_err()
                     {
                         self.report(FailureKind::Session, "Leitor da sessão encerrado", false);
@@ -1127,7 +1167,7 @@ impl AudioWorker {
                 if let Some(nav) = &self.navigation {
                     let _ = nav
                         .requests
-                        .send(QueueRequest::Edit(nav.session.clone(), edit));
+                        .send(QueueRequest::Edit(nav.session.clone(), edit, None));
                 } else {
                     self.report(
                         FailureKind::Queue,
@@ -1196,7 +1236,11 @@ impl AudioWorker {
             PlayerCommand::Resume(_) | PlayerCommand::TogglePause(_)
                 if self.restored_seek.is_some() =>
             {
-                self.navigate(Step::Current);
+                if std::mem::take(&mut self.resume_next) {
+                    self.navigate(Step::Next(false));
+                } else {
+                    self.navigate(Step::Current);
+                }
             }
             PlayerCommand::Resume(_) => {
                 if self.status == PlaybackStatus::Stopped && self.queue.current().is_some() {
@@ -1503,32 +1547,12 @@ impl AudioWorker {
             .checked_div(1_000)
             .unwrap_or(0);
         self.atomics.set_played_frames(initial_frames);
-        self.atomics.set_paused(false);
-
+        self.start_at = Some(self.atomics.metrics().media_frames);
         self.seeked_to_end = false;
-        self.confirmed = true;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
         self.status = PlaybackStatus::Playing;
-        self.sync_ui_state();
-
-        if let (Some(nav), Some(id)) = (&self.navigation, self.queue.active_id) {
-            let _ = nav.requests.send(QueueRequest::Played(id));
-        }
-        let queue_index = self.queue.current_index().unwrap_or(0);
-        let queue_len = self.queue.len();
-        info!(
-            track_id = track.id,
-            title = %track.title,
-            src_rate = spec.sample_rate,
-            out_rate,
-            "iniciando reprodução"
-        );
-        let _ = self.event_tx.send(PlayerEvent::TrackChanged {
-            track,
-            queue_index,
-            queue_len,
-        });
+        self.atomics.set_paused(false);
         let _ = self
             .event_tx
             .send(PlayerEvent::StateChanged(PlaybackStatus::Playing));
@@ -1563,6 +1587,7 @@ impl AudioWorker {
     }
 
     fn perform_seek(&mut self, target_ms: u64) {
+        self.resume_next = false;
         if self.restored_seek.is_some() {
             self.restore_seek(target_ms);
             return;
@@ -1610,6 +1635,10 @@ impl AudioWorker {
     fn pump_audio(&mut self) {
         self.synchronize_transition();
         if self.status != PlaybackStatus::Playing || self.decoder.is_none() {
+            return;
+        }
+        if self.event_tx.saturated() && self.decoder_eof && self.transition.is_none() {
+            thread::sleep(Duration::from_millis(RING_WAIT_MS));
             return;
         }
         if self.transition.is_none() && (!self.tail_finished || self.preparation.pending()) {
@@ -1722,6 +1751,8 @@ impl AudioWorker {
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
+        self.start_at = None;
+        self.resume_next = false;
         self.cancel_transition();
         self.after_boundary.clear();
         self.recovery = None;
@@ -1764,10 +1795,14 @@ impl AudioWorker {
     }
 
     fn sync_ui_state(&self) {
+        if self.start_at.is_some() {
+            return;
+        }
         let mut guard = match self.ui_state.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
+        guard.sequence = self.atomics.sequence();
         guard.status = self.status;
         guard.current_track = self.queue.current().cloned();
         guard.queue_index = self.queue.current_index();
@@ -2214,3 +2249,6 @@ mod tests {
 
 #[cfg(test)]
 mod transition_tests;
+
+#[cfg(test)]
+mod start_tests;

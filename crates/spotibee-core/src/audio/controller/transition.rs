@@ -85,6 +85,7 @@ impl AudioWorker {
     }
 
     pub(super) fn synchronize_transition(&mut self) {
+        self.confirm_delivered();
         if self.transition.is_none() || !self.output.as_mut().is_some_and(AudioOutput::commit) {
             return;
         }
@@ -124,17 +125,7 @@ impl AudioWorker {
         if step.last {
             self.atomics.drain();
         }
-        self.confirmed = true;
-        self.sync_ui_state();
-        if let (Some(nav), Some(id)) = (&self.navigation, self.queue.active_id) {
-            let _ = nav.requests.send(QueueRequest::Played(id));
-        }
-        info!(track_id = t.track.id, "iniciando reprodução contínua");
-        let _ = self.event_tx.send(PlayerEvent::TrackChanged {
-            track: t.track,
-            queue_index: t.index,
-            queue_len: t.total,
-        });
+        self.publish_start();
         while let Some(cmd) = self.after_boundary.pop_front() {
             self.handle_command(cmd);
         }
@@ -169,6 +160,23 @@ impl AudioWorker {
             | PlayerCommand::Edited(..) => {
                 if step.staged == 0 || out.revoke() {
                     self.transition = None;
+                } else if let Some(nav) = &self.navigation
+                    && let Some(id) = step.next.target.active_id
+                    && step.next.target.index == step.next.target.from_index + 1
+                    && let PlayerCommand::Edit(
+                        edit @ (Edit::Insert(_, true) | Edit::Collection(.., true)),
+                    ) = cmd
+                {
+                    // B já reservada, mas A pode continuar em exibição em pausa.
+                    // Insere após B sem publicar B ou mover o cursor salvo.
+                    let anchor = Some((step.next.target.index, id));
+                    if let Err(e) =
+                        nav.requests
+                            .send(QueueRequest::Edit(nav.session.clone(), edit, anchor))
+                    {
+                        self.report(FailureKind::Queue, e.to_string(), true);
+                    }
+                    return None;
                 } else {
                     self.after_boundary.push_back(cmd);
                     self.synchronize_transition();

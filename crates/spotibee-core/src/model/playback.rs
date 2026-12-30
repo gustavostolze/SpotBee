@@ -146,11 +146,35 @@ pub struct PlaybackSnapshot {
     pub repeat_mode: RepeatMode,
 }
 
+/// Identidade de uma execução no controlador. Uma repetição recebe novo número.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackStart {
+    pub session: u64,
+    pub execution: u64,
+    pub occurrence: Option<i64>,
+    pub index: usize,
+}
+
+/// Consumo ordenado de inícios de um único controlador, com memória constante.
+#[derive(Default)]
+pub struct StartCursor(u64);
+
+impl StartCursor {
+    pub fn accept(&mut self, start: PlaybackStart) -> bool {
+        if start.execution <= self.0 {
+            return false;
+        }
+        self.0 = start.execution;
+        true
+    }
+}
+
 /// Eventos assíncronos publicados pelo `PlayerController` para qualquer consumidor de UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
     StateChanged(PlaybackStatus),
     TrackChanged {
+        start: PlaybackStart,
         track: TrackSummary,
         queue_index: usize,
         queue_len: usize,
