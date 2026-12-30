@@ -4,11 +4,13 @@ pub mod hash;
 use std::collections::HashSet;
 use std::path::Path;
 
+use lofty::config::ParseOptions;
 use lofty::file::FileType;
 use lofty::prelude::{Accessor, AudioFile, ItemKey, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::Tag;
 
+use crate::audio::AudioDecoder;
 use crate::db::library_repo::{ArtistEntryInput, ScannedTrackInput};
 use crate::error::{Result, SpotibeeError};
 use crate::metadata::artwork::FolderArtwork;
@@ -50,26 +52,51 @@ pub(crate) fn extract_with_folder_artwork(
     artwork_cache_dir: &Path,
     folder: &mut FolderArtwork,
 ) -> Result<ScannedTrackInput> {
-    let tagged_file = Probe::open(path)
-        .map_err(|err| SpotibeeError::Metadata {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?
-        .read()
-        .map_err(|err| SpotibeeError::Metadata {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
+    let metadata_error = |err: lofty::error::LoftyError| SpotibeeError::Metadata {
+        path: path.to_path_buf(),
+        reason: err.to_string(),
+    };
+    let probe = Probe::open(path).map_err(metadata_error)?;
+    let is_adts = probe.file_type() == Some(FileType::Aac);
+    let (tagged_file, fallback) = match probe.read() {
+        Ok(file) => (file, None),
+        Err(err) if is_adts => {
+            // O cálculo de bitrate do Lofty pode confundir bytes do conteúdo
+            // com sincronismo ADTS. Preserva as tags e valida o áudio com Symphonia.
+            let spec = AudioDecoder::probe_aac(path).map_err(|_| metadata_error(err))?;
+            let file = Probe::open(path)
+                .map_err(metadata_error)?
+                .options(ParseOptions::new().read_properties(false))
+                .read()
+                .map_err(metadata_error)?;
+            (file, Some(spec))
+        }
+        Err(err) => return Err(metadata_error(err)),
+    };
 
     let properties = tagged_file.properties();
     let codec = codec_name(tagged_file.file_type(), path);
-    let audio = AudioProperties {
-        duration_ms: u64::try_from(properties.duration().as_millis()).unwrap_or(u64::MAX),
-        sample_rate: properties.sample_rate(),
-        channels: properties.channels().map(u16::from),
-        bit_depth: properties.bit_depth().map(u16::from),
-        bitrate_kbps: properties.audio_bitrate(),
-        codec,
+    let audio = if let Some(spec) = fallback {
+        AudioProperties {
+            duration_ms: spec.duration_ms,
+            sample_rate: Some(spec.sample_rate),
+            channels: Some(spec.channels),
+            bit_depth: None,
+            bitrate_kbps: u64::try_from(file_size)
+                .ok()
+                .and_then(|bytes| bytes.checked_mul(8)?.checked_div(spec.duration_ms))
+                .and_then(|rate| u32::try_from(rate).ok()),
+            codec,
+        }
+    } else {
+        AudioProperties {
+            duration_ms: u64::try_from(properties.duration().as_millis()).unwrap_or(u64::MAX),
+            sample_rate: properties.sample_rate(),
+            channels: properties.channels().map(u16::from),
+            bit_depth: properties.bit_depth().map(u16::from),
+            bitrate_kbps: properties.audio_bitrate(),
+            codec,
+        }
     };
 
     let tag = tagged_file
@@ -286,6 +313,27 @@ fn codec_name(file_type: FileType, path: &Path) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adts_com_falso_sincronismo_preserva_audio_e_rejeita_arquivo_invalido() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("teste.aac");
+        // Quadro AAC-LC de silêncio com bytes de preenchimento após o fim dos dados.
+        let frame = [
+            0xff, 0xf1, 0x50, 0x80, 0x02, 0x9f, 0xfc, 0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c, 0xff,
+            0xf1, 0x3c, 0, 0, 0, 0,
+        ];
+        let data = frame.repeat(48);
+        std::fs::write(&path, &data).unwrap();
+        let read =
+            || extract_track_metadata(&path, data.len() as i64, 0, String::new(), dir.path());
+        let track = read().unwrap();
+        assert_eq!(track.audio.channels, Some(2));
+        assert_eq!(track.audio.sample_rate, Some(44_100));
+        assert!(track.audio.duration_ms > 1_000);
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(read().is_err());
+    }
 
     #[test]
     fn valida_extensoes_suportadas() {

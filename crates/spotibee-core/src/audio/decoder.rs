@@ -3,7 +3,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions};
+use symphonia::core::codecs::{
+    CODEC_TYPE_AAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, Decoder, DecoderOptions,
+};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
@@ -36,6 +38,8 @@ pub struct AudioDecoder {
     track_id: u32,
     time_base: Option<TimeBase>,
     spec: AudioSpec,
+    is_mp3: bool,
+    discard_until: Option<u64>,
     sample_buf: Option<SampleBuffer<f32>>,
 }
 
@@ -106,8 +110,30 @@ impl AudioDecoder {
                 channels,
                 duration_ms,
             },
+            is_mp3: codec_params.codec == CODEC_TYPE_MP3,
+            discard_until: None,
             sample_buf: None,
         })
+    }
+
+    /// Confirma o codec e o primeiro pacote antes de aceitar propriedades alternativas.
+    pub(crate) fn probe_aac(path: &Path) -> Result<AudioSpec> {
+        let mut stream = Self::open(path, 0)?;
+        if stream.decoder.codec_params().codec != CODEC_TYPE_AAC {
+            return Err(SpotibeeError::UnsupportedFormat(path.to_path_buf()));
+        }
+        let packet = stream
+            .format
+            .next_packet()
+            .map_err(|err| SpotibeeError::Audio(err.to_string()))?;
+        let decoded = stream
+            .decoder
+            .decode(&packet)
+            .map_err(|err| SpotibeeError::Audio(err.to_string()))?;
+        if decoded.frames() == 0 {
+            return Err(SpotibeeError::UnsupportedFormat(path.to_path_buf()));
+        }
+        Ok(stream.spec)
     }
 
     pub fn spec(&self) -> AudioSpec {
@@ -144,6 +170,14 @@ impl AudioDecoder {
                         continue;
                     }
 
+                    let skip = self.discard_until.map_or(0, |target| {
+                        target.saturating_sub(packet.ts()).min(frames as u64) as usize
+                    });
+                    if skip == frames {
+                        continue;
+                    }
+                    self.discard_until = None;
+
                     let signal_spec = *decoded.spec();
                     self.spec.sample_rate = signal_spec.rate;
                     self.spec.channels =
@@ -166,7 +200,9 @@ impl AudioDecoder {
 
                     if let Some(sample_buf) = self.sample_buf.as_mut() {
                         sample_buf.copy_interleaved_ref(decoded);
-                        out.extend_from_slice(sample_buf.samples());
+                        out.extend_from_slice(
+                            &sample_buf.samples()[skip * signal_spec.channels.count()..],
+                        );
                     }
 
                     return Ok(DecodeOutcome::Samples);
@@ -198,8 +234,15 @@ impl AudioDecoder {
         } else {
             target_ms
         };
-        let secs = clamped_ms / 1_000;
-        let frac = (clamped_ms % 1_000) as f64 / 1_000.0;
+        // O MP3 pode referenciar dados de quadros anteriores. Reconstrói o
+        // reservatório e os filtros sem enviar o trecho de preparação à saída.
+        let start_ms = if self.is_mp3 {
+            clamped_ms.saturating_sub(250)
+        } else {
+            clamped_ms
+        };
+        let secs = start_ms / 1_000;
+        let frac = (start_ms % 1_000) as f64 / 1_000.0;
 
         let seeked = self
             .format
@@ -213,6 +256,13 @@ impl AudioDecoder {
             .map_err(|err| SpotibeeError::Audio(format!("falha ao executar seek: {err}")))?;
 
         self.decoder.reset();
+
+        if self.is_mp3 {
+            // No demuxer MP3, cada timestamp corresponde a um frame PCM.
+            self.discard_until =
+                Some(clamped_ms.saturating_mul(u64::from(self.spec.sample_rate)) / 1_000);
+            return Ok(clamped_ms);
+        }
 
         let actual_ms = if let Some(tb) = self.time_base {
             let t = tb.calc_time(seeked.actual_ts);
@@ -277,6 +327,32 @@ pub(super) mod tests {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn seek_mp3_descarta_quadros_de_preparacao_e_recorta_o_primeiro_pacote() {
+        let tmp = NamedTempFile::with_suffix(".mp3").unwrap();
+        // MPEG-1 Layer III, 128 kbps, 44,1 kHz, estéreo, sem padding.
+        let mut frame = [0_u8; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+        fs::write(tmp.path(), frame.repeat(64)).unwrap();
+        let mut decoder = AudioDecoder::open(tmp.path(), 0).unwrap();
+        for ms in [750, 50, 0, 1_000] {
+            assert_eq!(decoder.seek_ms(ms).unwrap(), ms);
+            let mut samples = Vec::new();
+            assert_eq!(
+                decoder.decode_next(&mut samples).unwrap(),
+                DecodeOutcome::Samples
+            );
+            let offset = (ms * 44_100 / 1_000) as usize % 1_152;
+            assert_eq!(samples.len(), (1_152 - offset) * 2);
+            samples.clear();
+            assert_eq!(
+                decoder.decode_next(&mut samples).unwrap(),
+                DecodeOutcome::Samples
+            );
+            assert_eq!(samples.len(), 1_152 * 2);
+        }
     }
 
     #[test]
