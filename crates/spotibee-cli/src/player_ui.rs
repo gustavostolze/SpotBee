@@ -5,8 +5,8 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use spotibee_core::{
-    PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerController, PlayerEvent, RepeatMode,
-    SessionQueue,
+    FailureKind, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerController, PlayerEvent,
+    RepeatMode, SessionQueue,
 };
 
 use crate::format::{format_duration, truncate_chars};
@@ -63,12 +63,12 @@ pub fn run_player_loop(
     controller: &PlayerController,
     shuffle: bool,
 ) -> Result<()> {
-    let is_tty = io::stdout().is_terminal();
+    let is_tty = io::stdout().is_terminal() && io::stdin().is_terminal();
     let _raw_guard = RawModeGuard::enter();
 
     if is_tty {
         println!(
-            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [o] Saída  [d] Padrão  [q] Sair\r"
+            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [o] Saída  [d] Padrão  [t] Tentar novamente  [q] Sair\r"
         );
     }
 
@@ -101,9 +101,16 @@ pub fn run_player_loop(
                     exit_requested = true;
                 }
                 PlayerEvent::Error(msg) => {
-                    if msg.recoverable
-                        && (is_tty || (started && msg.kind != spotibee_core::FailureKind::Seek))
-                    {
+                    let needs_action = matches!(
+                        msg.kind,
+                        FailureKind::Seek
+                            | FailureKind::OutputRestored
+                            | FailureKind::OutputUnavailable
+                    );
+                    if needs_action && started {
+                        queue.save_state(&playback_state(&controller.snapshot(), shuffle))?;
+                    }
+                    if msg.recoverable && (is_tty || (started && !needs_action)) {
                         eprintln!("{}", msg.message);
                         continue;
                     }
@@ -168,6 +175,7 @@ pub fn run_player_loop(
                     continue;
                 }
                 match key.code {
+                    KeyCode::Char('t') => controller.retry_output()?,
                     KeyCode::Char('d') => controller.select_output(None)?,
                     KeyCode::Char('o') => {
                         let devices = PlayerController::output_devices()?;

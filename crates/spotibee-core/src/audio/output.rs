@@ -27,6 +27,7 @@ pub struct SharedAudioAtomics {
     volume_bits: AtomicU32,
     paused: AtomicBool,
     cancelled: AtomicBool,
+    output_epoch: AtomicU64,
     flushing: AtomicBool,
     callbacks: AtomicU64,
     media_frames: AtomicU64,
@@ -44,6 +45,7 @@ impl SharedAudioAtomics {
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 2.0).to_bits()),
             paused: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            output_epoch: AtomicU64::new(0),
             flushing: AtomicBool::new(false),
             callbacks: AtomicU64::new(0),
             media_frames: AtomicU64::new(0),
@@ -54,6 +56,13 @@ impl SharedAudioAtomics {
             started: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
         }
+    }
+
+    pub(super) fn epoch(&self) -> u64 {
+        self.output_epoch.load(Ordering::Acquire)
+    }
+    pub(super) fn invalidate_play(&self) {
+        self.output_epoch.fetch_add(1, Ordering::Release);
     }
 
     pub(super) fn cancel(&self) {
@@ -141,6 +150,8 @@ impl SharedAudioAtomics {
 /// Saída de áudio ativa baseada em `cpal` alimentada por um ring buffer lock-free `rtrb`.
 pub struct AudioOutput {
     _stream: Option<Stream>,
+    pub(super) fault: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     pub(super) device: OutputDevice,
     pub(super) sample_type: String,
     pub producer: Producer<f32>,
@@ -157,10 +168,13 @@ impl AudioOutput {
         (
             Self {
                 _stream: None,
+                fault: Arc::default(),
+                enabled: Arc::default(),
                 device: OutputDevice {
                     id: "test".into(),
                     name: "Teste".into(),
                     system_default: false,
+                    reconnectable: true,
                     formats: Vec::new(),
                 },
                 sample_type: "f32".into(),
@@ -171,6 +185,18 @@ impl AudioOutput {
             },
             rx,
         )
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.fault.load(Ordering::Acquire)
+    }
+
+    pub(super) fn disable(&self) {
+        self.enabled.store(false, Ordering::Release);
+    }
+
+    pub(super) fn enable(&self) {
+        self.enabled.store(true, Ordering::Release);
     }
 
     pub(super) fn open(
@@ -187,10 +213,33 @@ impl AudioOutput {
         let capacity = (sample_rate as usize * usize::from(channels) / 2).max(4096);
         let (producer, consumer) = RingBuffer::<f32>::new(capacity);
 
+        let fault = Arc::new(AtomicBool::new(false));
+        let enabled = Arc::new(AtomicBool::new(false));
         let stream = match sample_format {
-            SampleFormat::F32 => build_stream::<f32>(&device, &stream_config, consumer, atomics)?,
-            SampleFormat::I16 => build_stream::<i16>(&device, &stream_config, consumer, atomics)?,
-            SampleFormat::U16 => build_stream::<u16>(&device, &stream_config, consumer, atomics)?,
+            SampleFormat::F32 => build_stream::<f32>(
+                &device,
+                &stream_config,
+                consumer,
+                atomics,
+                fault.clone(),
+                enabled.clone(),
+            )?,
+            SampleFormat::I16 => build_stream::<i16>(
+                &device,
+                &stream_config,
+                consumer,
+                atomics,
+                fault.clone(),
+                enabled.clone(),
+            )?,
+            SampleFormat::U16 => build_stream::<u16>(
+                &device,
+                &stream_config,
+                consumer,
+                atomics,
+                fault.clone(),
+                enabled.clone(),
+            )?,
             other => {
                 return Err(SpotibeeError::Audio(format!(
                     "formato de amostra de saída não suportado: {other:?}"
@@ -212,6 +261,8 @@ impl AudioOutput {
 
         Ok(Self {
             _stream: Some(stream),
+            fault,
+            enabled,
             device: info,
             sample_type: sample_format.to_string(),
             producer,
@@ -227,6 +278,8 @@ fn build_stream<T>(
     config: &StreamConfig,
     mut consumer: Consumer<f32>,
     atomics: Arc<SharedAudioAtomics>,
+    fault: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
 ) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -234,12 +287,20 @@ where
     let channels = usize::from(config.channels.max(1));
 
     let errors = Arc::clone(&atomics);
-    let err_fn = move |_: cpal::StreamError| errors.signal_error();
+    let failed = fault.clone();
+    let err_fn = move |_: cpal::StreamError| {
+        failed.store(true, Ordering::Release);
+        errors.signal_error();
+    };
 
     let stream = device
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
+                if !enabled.load(Ordering::Acquire) || fault.load(Ordering::Acquire) {
+                    output.fill(T::from_sample(0f32));
+                    return;
+                }
                 write_audio_callback(output, &mut consumer, &atomics, channels);
             },
             err_fn,

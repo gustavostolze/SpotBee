@@ -510,3 +510,11 @@ PlayerEvent::Error carrega categoria, sessão, ocorrência, índice, possibilida
 A atualização do CPAL para 0.17.3 permite obter DeviceId em ALSA e WASAPI. PlayerController::output_devices lista nome, ID opaco derivado do backend, indicação de padrão e formatos compatíveis. select_output recebe um ID ou None para o padrão. output_status separa escolha e dispositivo ativo. A abertura revalida o ID e rejeita ausência ou ambiguidade. Nomes e índices de apresentação não identificam dispositivos. Nenhuma configuração de saída é gravada. Taxa nativa tem prioridade, depois a mais próxima, estéreo e F32 entre equivalentes. Também aceita mono, I16 e U16.
 
 Use `spotibee outputs` e `spotibee play --output ID` ou `--output default`. Durante a reprodução, a tecla O permite digitar o número da lista atual e confirmar com Enter. Esc cancela, D volta ao padrão. A troca pausa o fluxo anterior e só libera áudio após reconstrução no destino. Mantém o tempo e o estado, sem repetir histórico nem estatística. Falha deixa a saída anterior em pausa. Um roteador virtual do sistema pode mudar de destino físico sem alterar o ID.
+
+### 3.1.5 · Perda da saída
+
+Erro do fluxo ou 750 ms sem progresso com mídia no buffer e reprodução ativa congela a posição entregue. A engine isola o fluxo antigo, cancela navegação pendente e preserva a ocorrência em pausa. Um sinal explícito vale também em pausa. A falta isolada de dados continua nos contadores. O driver não acessa a fila nem emite logs.
+
+Para identidades confiáveis, três tentativas do mesmo ID após esperas de 1, 2 e 4 segundos. Cada abertura tem prazo de dois segundos e existe uma única abertura automática em curso por controlador. Uma chamada nativa bloqueada pode seguir na thread isolada, sem autorização para emitir áudio. Stop, encerramento e troca de sessão descartam respostas antigas. A recuperação reconstrói a saída em pausa, sem nova contagem. Requer novo Play. A CLI interativa oferece T para nova tentativa e O ou D para seleção deliberada. Sem interação, salva o ponto e retorna erro se precisar de ação.
+
+WASAPI expõe ID do endpoint. No ALSA, apenas hw:CARD= e plughw:CARD= são elegíveis à tentativa automática. Índices e aliases virtuais como default podem mudar de destino. Sem identidade confiável, a recuperação exige escolha explícita. Os prazos são parâmetros de engenharia sujeitos a ensaios nativos.

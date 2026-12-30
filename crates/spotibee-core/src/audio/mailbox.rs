@@ -71,6 +71,12 @@ impl<T> Rx<T> {
     pub fn try_recv(&self) -> std::result::Result<T, mpsc::TryRecvError> {
         self.0.try_recv().map(|p| p.0)
     }
+    pub fn wait(&self) -> std::result::Result<T, mpsc::RecvTimeoutError> {
+        self.0
+            .recv_timeout(std::time::Duration::from_millis(25))
+            .map(|p| p.0)
+    }
+
     pub fn recv(&self) -> std::result::Result<T, mpsc::RecvError> {
         self.0.recv().map(|p| p.0)
     }

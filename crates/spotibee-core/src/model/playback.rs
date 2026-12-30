@@ -90,6 +90,9 @@ pub enum FailureKind {
     Decode,
     Seek,
     Output,
+    OutputLost,
+    OutputRestored,
+    OutputUnavailable,
     Session,
     Queue,
 }

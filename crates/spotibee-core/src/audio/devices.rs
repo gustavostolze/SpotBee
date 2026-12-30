@@ -18,6 +18,7 @@ pub struct OutputDevice {
     pub id: String,
     pub name: String,
     pub system_default: bool,
+    pub reconnectable: bool,
     pub formats: Vec<OutputFormat>,
 }
 
@@ -100,6 +101,12 @@ fn describe(id: String, device: &Device, default: Option<&str>) -> OutputDevice 
         .unwrap_or_else(|_| "Saída".into());
     OutputDevice {
         system_default: default == Some(&id),
+        reconnectable: device.id().is_ok_and(|id| {
+            // ALSA default, pulse, pipewire e índices numéricos podem mudar de alvo.
+            cfg!(target_os = "windows")
+                || (cfg!(target_os = "linux")
+                    && (id.1.starts_with("hw:CARD=") || id.1.starts_with("plughw:CARD=")))
+        }),
         name,
         id,
         formats: capabilities(device),

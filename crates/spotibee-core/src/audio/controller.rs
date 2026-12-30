@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::devices;
 use super::mailbox::{self, Rx, Tx};
 use crate::{FailureKind, PlaybackFailure, model::playback::checked_volume};
@@ -39,13 +41,14 @@ enum PlayerCommand {
     Page(usize),
     PageReady(Arc<()>, usize, Result<Vec<Occurrence>>),
     Pause,
-    Resume,
-    TogglePause,
+    Resume(u64),
+    TogglePause(u64),
     Stop,
     SeekMs(u64),
     SeekRelativeMs(i64),
     SetVolume(f32),
     SelectOutput(Option<String>),
+    RetryOutput,
     Next,
     Previous,
     SetRepeatMode(RepeatMode),
@@ -214,6 +217,10 @@ impl PlayerController {
             devices::config(&info.formats, 48000)?;
         }
         self.send(PlayerCommand::SelectOutput(id.map(str::to_owned)))
+    }
+
+    pub fn retry_output(&self) -> Result<()> {
+        self.send(PlayerCommand::RetryOutput)
     }
 
     pub fn output_status(&self) -> Arc<OutputStatus> {
@@ -630,11 +637,11 @@ impl PlayerController {
 
     /// Retoma a pausa ou reabre a faixa atual se a reprodução já terminou.
     pub fn resume(&self) -> Result<()> {
-        self.send(PlayerCommand::Resume)
+        self.send(PlayerCommand::Resume(self.atomics.epoch()))
     }
 
     pub fn toggle_pause(&self) -> Result<()> {
-        self.send(PlayerCommand::TogglePause)
+        self.send(PlayerCommand::TogglePause(self.atomics.epoch()))
     }
 
     pub fn stop(&self) -> Result<()> {
@@ -751,6 +758,9 @@ struct AudioWorker {
     navigation: Option<Navigation>,
     output: Option<AudioOutput>,
     selected: Option<String>,
+    recovery: Option<recovery::Recovery>,
+    watchdog: recovery::Watchdog,
+    opening: Arc<std::sync::atomic::AtomicBool>,
     decoder: Option<AudioDecoder>,
     converter: Option<PcmConverter>,
 
@@ -783,6 +793,9 @@ impl AudioWorker {
             navigation: None,
             output: None,
             selected: None,
+            recovery: None,
+            watchdog: Default::default(),
+            opening: Arc::default(),
             decoder: None,
             converter: None,
             raw_buf: Vec::with_capacity(8192),
@@ -804,9 +817,18 @@ impl AudioWorker {
                 self.stop_playback(false);
                 return;
             }
+            if self.watch_output(Instant::now()) {
+                on_processed();
+            }
             let playing = self.status == PlaybackStatus::Playing && self.decoder.is_some();
             let mut pending = if playing {
                 self.cmd_rx.try_recv().ok()
+            } else if self.output.is_some() || self.recovery.is_some() {
+                match self.cmd_rx.wait() {
+                    Ok(first) => Some(first),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             } else {
                 let Ok(first) = self.cmd_rx.recv() else {
                     return;
@@ -868,7 +890,32 @@ impl AudioWorker {
             self.running = false;
             return;
         }
+        if let PlayerCommand::Resume(epoch) | PlayerCommand::TogglePause(epoch) = &cmd {
+            if *epoch != self.atomics.epoch() {
+                return;
+            }
+            if let Some(incident) = &self.recovery
+                && incident.exhausted()
+            {
+                self.retry_output();
+                return;
+            }
+        }
+        if self.recovery.is_some()
+            && matches!(
+                cmd,
+                PlayerCommand::Resume(_)
+                    | PlayerCommand::TogglePause(_)
+                    | PlayerCommand::Next
+                    | PlayerCommand::Previous
+                    | PlayerCommand::SeekMs(_)
+                    | PlayerCommand::SeekRelativeMs(_)
+            )
+        {
+            return;
+        }
         match cmd {
+            PlayerCommand::RetryOutput => self.retry_output(),
             PlayerCommand::SessionError(session, message) => {
                 let current = match session {
                     Some(id) => self
@@ -935,6 +982,7 @@ impl AudioWorker {
                 navigation,
                 initial_seek_ms,
             } => {
+                self.recovery = None;
                 queue.set_repeat_mode(self.queue.repeat_mode());
                 self.session_id = self.session_id.wrapping_add(1);
                 self.confirmed = false;
@@ -1052,10 +1100,12 @@ impl AudioWorker {
                     self.set_status(PlaybackStatus::Paused);
                 }
             }
-            PlayerCommand::Resume | PlayerCommand::TogglePause if self.restored_seek.is_some() => {
+            PlayerCommand::Resume(_) | PlayerCommand::TogglePause(_)
+                if self.restored_seek.is_some() =>
+            {
                 self.navigate(Step::Current);
             }
-            PlayerCommand::Resume => {
+            PlayerCommand::Resume(_) => {
                 if self.status == PlaybackStatus::Stopped && self.queue.current().is_some() {
                     self.navigate(Step::Current);
                 } else if self.status == PlaybackStatus::Paused && self.decoder.is_some() {
@@ -1063,7 +1113,7 @@ impl AudioWorker {
                     self.set_status(PlaybackStatus::Playing);
                 }
             }
-            PlayerCommand::TogglePause => match self.status {
+            PlayerCommand::TogglePause(_) => match self.status {
                 PlaybackStatus::Playing => {
                     self.atomics.set_paused(true);
                     self.set_status(PlaybackStatus::Paused);
@@ -1242,6 +1292,9 @@ impl AudioWorker {
         let ms = self.current_position_ms();
         let next = open(rate, self.atomics.clone(), id.as_deref())?;
         self.install_output(next, ms)?;
+        if self.recovery.take().is_some() {
+            self.atomics.invalidate_play();
+        }
         self.selected = id;
         self.atomics.set_paused(previous != PlaybackStatus::Playing);
         self.set_status(previous);
@@ -1264,7 +1317,12 @@ impl AudioWorker {
         let frames = ms
             .saturating_mul(u64::from(output.sample_rate))
             .div_ceil(1000);
+        if let Some(old) = &self.output {
+            old.disable();
+        }
+        output.enable();
         self.output = Some(output);
+        self.watchdog = Default::default();
         self.atomics.clear_flush();
         self.atomics.set_played_frames(frames);
         self.decoder = Some(decoder);
@@ -1302,7 +1360,10 @@ impl AudioWorker {
                 Arc::clone(&self.atomics),
                 self.selected.as_deref(),
             ) {
-                Ok(out) => self.output = Some(out),
+                Ok(out) => {
+                    out.enable();
+                    self.output = Some(out);
+                }
                 Err(err) => {
                     warn!(error = %err, "falha ao inicializar saída cpal");
                     self.report(FailureKind::Output, err.to_string(), false);
@@ -1570,6 +1631,8 @@ impl AudioWorker {
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
+        self.recovery = None;
+        self.watchdog = Default::default();
         self.atomics.set_paused(true);
         self.output = None;
         self.atomics.set_played_frames(0);
@@ -1652,7 +1715,7 @@ fn restart_on_previous(position_ms: u64) -> bool {
 mod tests {
     use super::*;
 
-    fn track(id: i64, title: &str) -> TrackSummary {
+    pub(super) fn track(id: i64, title: &str) -> TrackSummary {
         TrackSummary {
             id,
             title: title.into(),
@@ -1761,7 +1824,7 @@ mod tests {
         worker.handle_command(PlayerCommand::SeekRelativeMs(15_000));
         assert!(worker.current_position_ms() > 11_950);
         // Simula o consumo de alguns frames do último pacote após retomar.
-        worker.handle_command(PlayerCommand::Resume);
+        worker.handle_command(PlayerCommand::Resume(0));
         atomics.add_played_frames(100);
         let frames = atomics.played_frames();
         worker.handle_command(PlayerCommand::SeekRelativeMs(5_000));
