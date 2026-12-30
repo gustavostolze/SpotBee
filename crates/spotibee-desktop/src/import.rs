@@ -1,4 +1,8 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +20,8 @@ enum Event {
 pub struct Import {
     observer: Option<spotibee_core::RootObserver>,
     monitor_error: Option<String>,
+    refresh_pending: bool,
+    cancel: Option<Arc<AtomicBool>>,
     events: Option<Receiver<Event>>,
     scanner: Option<thread::JoinHandle<()>>,
     verification: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
@@ -66,8 +72,28 @@ impl Import {
     }
 
     pub fn refresh(&mut self, config: AppConfig, ctx: Context) {
-        if !self.busy() && !self.closing {
-            self.scan(None, config, ctx, None);
+        if self.closing {
+            return;
+        }
+        if self.busy() {
+            self.refresh_pending = true;
+        } else {
+            self.scan(None, config, ctx, None, None);
+        }
+    }
+
+    pub fn schedule(&mut self, config: &AppConfig, ctx: &Context) {
+        if self.closing || self.busy() {
+            return;
+        }
+        if std::mem::take(&mut self.refresh_pending) {
+            self.refresh(config.clone(), ctx.clone());
+        } else if let Some(observer) = &mut self.observer {
+            if let Some(id) = observer.take_due() {
+                self.scan(None, config.clone(), ctx.clone(), None, Some(id));
+            } else if let Some(delay) = observer.next_delay() {
+                ctx.request_repaint_after(delay);
+            }
         }
     }
 
@@ -129,6 +155,7 @@ impl Import {
                                 config.clone(),
                                 ui.ctx().clone(),
                                 Some((root.id, root.enabled)),
+                                None,
                             );
                         }
                         if let Some(err) = root.error {
@@ -152,7 +179,10 @@ impl Import {
         config: AppConfig,
         ctx: Context,
         change: Option<(i64, bool)>,
+        only: Option<i64>,
     ) {
+        let cancel = Arc::new(AtomicBool::default());
+        self.cancel = folder.is_none().then(|| cancel.clone());
         let previous = self.observer.take();
         self.stop_verification();
         self.verify_config = Some(config.clone());
@@ -166,18 +196,16 @@ impl Import {
                     let preference = change
                         .map(|(id, on)| library.set_monitoring(id, on))
                         .transpose();
-                    let observe = |lib: &LibraryService| {
-                        let ui = ctx.clone();
-                        let _ = tx.send(Event::Observing(
-                            lib.observe_roots(move || ui.request_repaint()),
-                        ));
-                        ctx.request_repaint();
-                    };
-                    if folder.is_none() {
+                    if folder.is_none() && only.is_none() {
                         drop(previous.take());
-                        observe(&library);
+                        let ui = ctx.clone();
+                        match library.observe_roots(move || ui.request_repaint()) {
+                            Ok(obs) => previous = Some(obs),
+                            Err(error) => {
+                                let _ = tx.send(Event::Observing(Err(error)));
+                            }
+                        }
                     }
-                    preference?;
                     let progress = |progress: ScanProgress| {
                         if progress.scanned_files == 1
                             || last.elapsed() >= Duration::from_millis(100)
@@ -187,21 +215,27 @@ impl Import {
                             last = Instant::now();
                         }
                     };
+                    preference?;
                     match folder {
                         Some(path) => {
                             let result =
                                 library.scan_directory(&path, ScanOptions::default(), progress);
-                            if let Some(mut observer) = previous.take() {
-                                let roots = observer.reload_roots(&library).map(|()| observer);
-                                let _ = tx.send(Event::Observing(roots));
-                            } else {
-                                observe(&library);
+                            if let Some(observer) = &mut previous {
+                                observer.reload_roots(&library)?;
                             }
                             result
                         }
-                        None => library.refresh_roots(progress),
+                        None => library.refresh_observed(
+                            previous.as_ref(),
+                            only,
+                            || cancel.load(Ordering::Acquire),
+                            progress,
+                        ),
                     }
                 });
+                if let Some(observer) = previous {
+                    let _ = tx.send(Event::Observing(Ok(observer)));
+                }
                 let _ = tx.send(Event::Finished(result));
                 ctx.request_repaint();
             });
@@ -222,10 +256,18 @@ impl Import {
         if self.scanner.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::CancelClose);
             self.closing = true;
+            if let Some(cancel) = &self.cancel {
+                cancel.store(true, Ordering::Release);
+            }
         }
         if self.closing {
             if self.scanner.is_some() {
-                self.status = "A janela fechará ao terminar a importação.".into();
+                self.status = if self.cancel.is_some() {
+                    "Cancelando atualização…"
+                } else {
+                    "A janela fechará ao terminar a importação."
+                }
+                .into();
             } else {
                 ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
             }
@@ -270,7 +312,7 @@ impl Import {
                     self.status.clear();
                     self.events = None;
                     if let Some(folder) = folder {
-                        self.scan(Some(folder), config, ctx, None);
+                        self.scan(Some(folder), config, ctx, None, None);
                     }
                     return false;
                 }
@@ -334,6 +376,9 @@ impl Import {
 
 impl Drop for Import {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
         self.stop_verification();
         self.join_scanner();
     }
@@ -383,4 +428,19 @@ mod tests {
         assert!(import.warning && import.status.contains("a.wav"));
         assert!(!import.poll());
     }
+}
+
+#[test]
+fn f5_durante_varredura_acumula_um_pedido() {
+    let (_tx, rx) = mpsc::channel();
+    let mut state = Import::with_events(rx);
+    let config = AppConfig::from_base_dir("nao-abre-este-caminho");
+    let ctx = Context::default();
+    for _ in 0..100 {
+        state.refresh(config.clone(), ctx.clone());
+    }
+    assert!(state.refresh_pending && state.scanner.is_none());
+    state.closing = true;
+    state.schedule(&config, &ctx);
+    assert!(state.scanner.is_none());
 }

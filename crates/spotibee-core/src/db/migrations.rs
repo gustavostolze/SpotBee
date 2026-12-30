@@ -90,6 +90,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 20,
         sql: include_str!("../../migrations/0020_watched_roots.sql"),
     },
+    Migration {
+        version: 21,
+        sql: include_str!("../../migrations/0021_root_origins.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

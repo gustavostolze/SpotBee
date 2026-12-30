@@ -90,6 +90,8 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         after: i64,
     },
+    /// Confirma a identidade de uma pasta cadastrada após conferir a montagem. Não faz scan.
+    ConfirmRoot { path: PathBuf },
     /// Indexa (ou atualiza incrementalmente) uma pasta de músicas no SQLite.
     Scan {
         /// Caminho da pasta de músicas.
@@ -247,6 +249,10 @@ fn main() -> Result<()> {
                 present.ok_or_else(|| anyhow::anyhow!("Informe o ID da faixa disponível"))?,
                 decision,
             )?;
+            Ok(())
+        }
+        Commands::ConfirmRoot { path } => {
+            library.confirm_root(&path)?;
             Ok(())
         }
         Commands::Scan { path, prune } => commands::scan::run(&mut library, &path, prune),

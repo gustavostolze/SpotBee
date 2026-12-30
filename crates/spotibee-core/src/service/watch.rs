@@ -1,7 +1,7 @@
 use super::*;
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::Connection;
-mod signals;
+pub(super) mod signals;
 use signals::{Excluded, Signal};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,6 +99,7 @@ impl LibraryService {
         let mut observer = RootObserver {
             roots: self.root_statuses()?,
             sources: Vec::new(),
+            pending: Vec::new(),
         };
         let wake = Arc::new(wake);
         let count = Arc::default();
@@ -166,6 +167,7 @@ impl LibraryService {
                 }
             }
         }
+        observer.populate();
         Ok(observer)
     }
 }
@@ -173,9 +175,31 @@ impl LibraryService {
 pub struct RootObserver {
     roots: Vec<RootStatus>,
     sources: Vec<(i64, RecommendedWatcher, Arc<Signal>)>,
+    pending: Vec<(i64, Arc<Signal>)>,
 }
 
 impl RootObserver {
+    fn populate(&mut self) {
+        for root in &self.roots {
+            if !self.pending.iter().any(|(id, _)| *id == root.id) {
+                let signal = self
+                    .sources
+                    .iter()
+                    .find(|(id, _, _)| *id == root.id)
+                    .map(|(_, _, s)| s.clone())
+                    .unwrap_or_default();
+                self.pending.push((root.id, signal));
+            }
+        }
+    }
+
+    pub(super) fn signal(&self, id: i64) -> Option<&Signal> {
+        self.pending
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, s)| s.as_ref())
+    }
+
     /// Uma importação só acrescenta raízes desativadas. Preserva as assinaturas
     /// existentes e os sinais chegados durante a leitura da outra pasta.
     pub fn reload_roots(&mut self, library: &LibraryService) -> Result<()> {
@@ -183,34 +207,32 @@ impl RootObserver {
         for root in &mut self.roots {
             root.active = self.sources.iter().any(|(id, _, _)| *id == root.id);
         }
+        self.populate();
         Ok(())
     }
 
     pub fn next_delay(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.sources
-            .iter()
-            .filter_map(|(_, _, s)| s.delay(now))
-            .min()
+        self.pending.iter().filter_map(|(_, s)| s.delay(now)).min()
     }
 
     pub fn take_due(&mut self) -> Option<i64> {
         let now = Instant::now();
-        let i = self.sources.iter().position(|(_, _, s)| s.take(now))?;
-        let id = self.sources[i].0;
-        self.sources.rotate_left(i + 1);
+        let i = self.pending.iter().position(|(_, s)| s.take(now))?;
+        let id = self.pending[i].0;
+        self.pending.rotate_left(i + 1);
         Some(id)
     }
 
     pub fn finish(&self, id: i64, complete: bool) {
-        if let Some((_, _, s)) = self.sources.iter().find(|(key, _, _)| *key == id) {
+        if let Some((_, s)) = self.pending.iter().find(|(key, _)| *key == id) {
             s.finish(Instant::now(), complete);
         }
     }
 
     pub fn status(&self) -> Vec<RootStatus> {
         let mut roots = self.roots.clone();
-        for (id, _, dirty) in &self.sources {
+        for (id, dirty) in &self.pending {
             if let Some(root) = roots.iter_mut().find(|r| r.id == *id) {
                 dirty.status(root);
             }
@@ -385,6 +407,171 @@ fn sinais_reais_cache_capa_temporaria_e_pasta_renomeada() -> Result<()> {
         "eventos {}, uma leitura de faixa, elapsed {:?}",
         obs.status()[0].events,
         start.elapsed()
+    );
+    Ok(())
+}
+
+#[test]
+fn montagem_trocada_preserva_oito_mil_e_retorna() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("montagem");
+    let offline = tmp.path().join("disco");
+    std::fs::create_dir(&root)?;
+    let mut lib = LibraryService::open_in_memory(tmp.path().join("cache"))?;
+    lib.scan_directory(&root, ScanOptions::default(), |_| {})?;
+    lib.db.conn().execute_batch("UPDATE library_roots SET last_scan_at=42;
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8000)
+        INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at,rating,play_count)
+        SELECT i,1,i,1,1,'a',1,printf('A%02d',i),1000,'wav',1,1,80,4 FROM n;")?;
+    lib.create_playlist("Teste", None)?;
+    lib.add_track_to_playlist("Teste", 1)?;
+    std::fs::rename(&root, &offline)?;
+    std::fs::create_dir(&root)?;
+    let r = lib.refresh_roots(|_| {})?;
+    assert_eq!((r.missing, r.pruned, r.failed), (0, 0, 1));
+    assert_eq!(
+        lib.db
+            .conn()
+            .query_row("SELECT last_scan_at FROM library_roots", [], |r| r
+                .get::<_, i64>(0))?,
+        42
+    );
+    assert!(
+        lib.scan_directory(&root, ScanOptions { prune: true }, |_| {})
+            .is_err()
+    );
+    std::fs::remove_dir(&root)?;
+    std::fs::rename(offline, &root)?;
+    let r = lib.refresh_roots(|_| {})?;
+    assert_eq!((r.missing, r.pruned, r.failed), (8000, 0, 0));
+    assert!(r.elapsed >= Duration::from_millis(750));
+    assert_eq!(
+        lib.db.conn().query_row(
+            "SELECT count(*) FROM tracks WHERE rating=80 AND play_count=4",
+            [],
+            |r| r.get::<_, usize>(0)
+        )?,
+        8000
+    );
+    assert_eq!(lib.get_playlist_tracks("Teste")?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn interrupcao_apos_lote_conserva_so_confirmados_e_reagenda() -> Result<()> {
+    use std::cell::Cell;
+    let tmp = tempfile::tempdir()?;
+    let cfg = AppConfig::from_base_dir(tmp.path().join("dados"));
+    let mut lib = LibraryService::open(&cfg)?;
+    let root = tmp.path().join("musica");
+    std::fs::create_dir(&root)?;
+    let a = root.join("a.wav");
+    crate::audio::decoder::tests::write_wav(&a, 44100, 0.02);
+    let id = lib
+        .scan_directory(&root, ScanOptions::default(), |_| {})?
+        .root_id;
+    let mut other = LibraryService::open(&cfg)?;
+    let mut obs = lib.observe_roots(|| {})?;
+    lib.db
+        .conn()
+        .execute("UPDATE library_roots SET last_scan_at=42", [])?;
+    let a = root.join("nova.wav");
+    crate::audio::decoder::tests::write_wav(&a, 44100, 0.04);
+    for i in 1..=254 {
+        std::fs::hard_link(&a, root.join(format!("{i}.wav")))?;
+    }
+    let stop = Cell::new(false);
+    let r = lib.refresh_observed(
+        Some(&obs),
+        Some(id),
+        || stop.get(),
+        |p| {
+            if p.scanned_files == 251 {
+                stop.set(true);
+            }
+        },
+    )?;
+    assert_eq!(r.failed, 1);
+    assert_eq!(
+        other.db.conn().query_row(
+            "SELECT count(*) FROM tracks WHERE scan_generation=2",
+            [],
+            |r| r.get::<_, usize>(0)
+        )?,
+        250
+    );
+    assert_eq!(
+        other
+            .db
+            .conn()
+            .query_row("SELECT last_scan_at FROM library_roots", [], |r| r
+                .get::<_, i64>(0))?,
+        42
+    );
+    let lock = crate::scanner::lock_root(&other.db, id)?;
+    assert_eq!(
+        lib.refresh_observed(Some(&obs), None, || false, |_| {})?
+            .failed,
+        1
+    );
+    assert!(obs.next_delay().is_some());
+    drop(lock);
+    let signal = obs.signal(id).ok_or(SpotibeeError::Busy)?;
+    let r = other.refresh_observed(
+        Some(&obs),
+        Some(id),
+        || false,
+        |p| {
+            if p.scanned_files == 5 {
+                for _ in 0..10 {
+                    signal.record(Instant::now() - Duration::from_secs(1), &[]);
+                }
+            }
+        },
+    )?;
+    assert_eq!(r.failed, 1);
+    assert_eq!(obs.take_due(), Some(id));
+    assert_eq!(obs.take_due(), None);
+    assert_eq!(
+        lib.refresh_observed(Some(&obs), Some(id), || false, |_| {})?
+            .failed,
+        0
+    );
+    assert_eq!(other.count_tracks("")?, 256);
+    Ok(())
+}
+
+#[test]
+fn troca_no_meio_da_leitura_e_confirmacao_legada() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("raiz");
+    let offline = tmp.path().join("outra");
+    std::fs::create_dir(&root)?;
+    let mut lib = LibraryService::open_in_memory(tmp.path().join("cache"))?;
+    crate::audio::decoder::tests::write_wav(&root.join("a.wav"), 44100, 0.03);
+    lib.scan_directory(&root, ScanOptions::default(), |_| {})?;
+    lib.db
+        .conn()
+        .execute_batch("DELETE FROM root_origins; UPDATE library_roots SET last_scan_at=42;")?;
+    assert_eq!(lib.refresh_roots(|_| {})?.unchanged, 1);
+    lib.db.conn().execute_batch("DELETE FROM root_origins;UPDATE tracks SET full_hash=NULL; UPDATE library_roots SET last_scan_at=42;")?;
+    assert_eq!(lib.refresh_roots(|_| {})?.failed, 1);
+    lib.confirm_root(&root)?;
+    let mut replaced = false;
+    let r = lib.refresh_roots(|_| {
+        replaced = std::fs::rename(&root, &offline).is_ok() && std::fs::create_dir(&root).is_ok();
+        if replaced {
+            crate::audio::decoder::tests::write_wav(&root.join("a.wav"), 48000, 0.1);
+        }
+    })?;
+    assert!(replaced);
+    assert!(r.failed > 0);
+    assert_eq!(
+        lib.db
+            .conn()
+            .query_row("SELECT last_scan_at FROM library_roots", [], |r| r
+                .get::<_, i64>(0))?,
+        42
     );
     Ok(())
 }

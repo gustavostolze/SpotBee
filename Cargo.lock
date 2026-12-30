@@ -3603,6 +3603,7 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "walkdir",
+ "winapi-util",
 ]
 
 [[package]]

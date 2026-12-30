@@ -37,7 +37,7 @@ impl Burst {
 }
 
 #[derive(Default)]
-pub(super) struct Signal {
+pub(in crate::service) struct Signal {
     state: Mutex<Burst>,
     lost: AtomicBool,
     events: AtomicU64,
@@ -130,6 +130,12 @@ impl Signal {
         s.last = None;
         s.retry = None;
         true
+    }
+
+    pub fn busy(&self) {
+        let now = Instant::now();
+        let mut s = self.read(now);
+        s.retry = Some(now + Duration::from_secs(2));
     }
 
     pub fn finish(&self, now: Instant, complete: bool) {

@@ -3,7 +3,6 @@ use super::*;
 use crate::metadata::artwork::{EXTERNAL_COVER_NAMES, read_limited, validate};
 use rusqlite::Connection;
 use std::io::Read;
-use std::time::Duration;
 
 fn unstable(path: &Path) -> SpotibeeError {
     SpotibeeError::InvalidInput(format!(
@@ -12,7 +11,7 @@ fn unstable(path: &Path) -> SpotibeeError {
     ))
 }
 
-pub(super) fn observe(conn: &Connection, root: &Path) -> Result<()> {
+pub(super) fn observe(conn: &Connection, root: &Path, proceed: &dyn Fn() -> bool) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS observed(path TEXT PRIMARY KEY,size INTEGER,stamp INTEGER) WITHOUT ROWID;
         DELETE FROM observed;")?;
@@ -23,6 +22,7 @@ pub(super) fn observe(conn: &Connection, root: &Path) -> Result<()> {
             "SELECT EXISTS(SELECT 1 FROM tracks WHERE path=?1 AND file_size=?2 AND mtime_ns=?3)",
         )?;
         for item in WalkDir::new(root).follow_links(false) {
+            continuing(proceed)?;
             let entry = item.map_err(|err| SpotibeeError::Offline(err.to_string()))?;
             if !entry.file_type().is_file() {
                 continue;
@@ -46,7 +46,7 @@ pub(super) fn observe(conn: &Connection, root: &Path) -> Result<()> {
     }
     tx.commit()?;
     if changed {
-        std::thread::sleep(Duration::from_millis(750));
+        stable_wait(proceed)?;
     }
     Ok(())
 }

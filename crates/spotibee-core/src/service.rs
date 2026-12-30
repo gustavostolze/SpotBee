@@ -88,6 +88,10 @@ impl LibraryService {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn confirm_root(&self, path: &Path) -> Result<()> {
+        crate::scanner::origin::confirm_root(&self.db, path)
+    }
+
     /// Executa a varredura incremental de uma pasta local.
     pub fn scan_directory<F>(
         &mut self,
@@ -104,7 +108,17 @@ impl LibraryService {
 
     /// Atualiza uma raiz por vez. Uma raiz desconectada não interrompe as demais.
     /// O relatório agregado usa root_id zero e nunca solicita exclusões.
-    pub fn refresh_roots(&mut self, mut progress: impl FnMut(ScanProgress)) -> Result<ScanReport> {
+    pub fn refresh_roots(&mut self, progress: impl FnMut(ScanProgress)) -> Result<ScanReport> {
+        self.refresh_observed(None, None, || false, progress)
+    }
+
+    pub fn refresh_observed(
+        &mut self,
+        observer: Option<&crate::RootObserver>,
+        only: Option<i64>,
+        cancel: impl Fn() -> bool,
+        mut progress: impl FnMut(ScanProgress),
+    ) -> Result<ScanReport> {
         use rusqlite::OptionalExtension;
         let started = std::time::Instant::now();
         let mut total = ScanReport::default();
@@ -126,13 +140,32 @@ impl LibraryService {
             .optional()?
         {
             cursor = id;
+            if cancel() {
+                return Err(SpotibeeError::Offline("atualização cancelada".into()));
+            }
+            if only.is_some_and(|key| key != id) {
+                continue;
+            }
+            let signal = observer.and_then(|o| o.signal(id));
+            let epoch = signal.map(|s| s.version());
+            let proceed = || !cancel() && signal.map(|s| s.version()) == epoch;
             self.ranking.get_mut().take();
             let report = LibraryScanner::new(&mut self.db, &self.artwork_cache_dir)
-                .automatic()
+                .automatic(&proceed)
                 .scan(&path, ScanOptions { prune: false }, |mut p| {
                     p.scanned_files += total.scanned_files;
                     progress(p);
                 });
+            if let Some(s) = signal {
+                if matches!(report, Err(SpotibeeError::ScanInProgress(_))) {
+                    s.busy();
+                } else {
+                    s.finish(
+                        std::time::Instant::now(),
+                        report.as_ref().is_ok_and(|r| r.failed == 0),
+                    );
+                }
+            }
             match report {
                 Ok(r) => {
                     total.scanned_files += r.scanned_files;

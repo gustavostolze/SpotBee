@@ -1,3 +1,4 @@
+pub(crate) mod origin;
 mod stability;
 use crate::service::verification::signature;
 use rusqlite::{OptionalExtension, params};
@@ -49,6 +50,8 @@ enum PendingAction {
 /// Scanner incremental lazy que mantém o SQLite e o índice FTS5 sincronizados com o disco.
 pub struct LibraryScanner<'a> {
     automatic: bool,
+    proceed: &'a dyn Fn() -> bool,
+    origin: Option<origin::Origin>,
     db: &'a mut Database,
     artwork_cache_dir: &'a Path,
 }
@@ -57,12 +60,15 @@ impl<'a> LibraryScanner<'a> {
     pub fn new(db: &'a mut Database, artwork_cache_dir: &'a Path) -> Self {
         Self {
             automatic: false,
+            proceed: &|| true,
+            origin: None,
             db,
             artwork_cache_dir,
         }
     }
 
-    pub(crate) fn automatic(mut self) -> Self {
+    pub(crate) fn automatic(mut self, proceed: &'a dyn Fn() -> bool) -> Self {
+        self.proceed = proceed;
         self.automatic = true;
         self
     }
@@ -85,6 +91,9 @@ impl<'a> LibraryScanner<'a> {
         }
 
         let canonical_root = fs::canonicalize(root_path)?;
+        if self.automatic && canonical_root != root_path {
+            return Err(SpotibeeError::Offline(root_path.display().to_string()));
+        }
         let started = Instant::now();
 
         let tx = self
@@ -96,6 +105,11 @@ impl<'a> LibraryScanner<'a> {
         tx.commit()?;
         // O bloqueio do SO cobre todos os lotes e é liberado mesmo se o processo cair.
         let _scan_lock = lock_root(self.db, root.id)?;
+        self.origin = Some(origin::Origin::bind(
+            self.db.conn(),
+            root.id,
+            &canonical_root,
+        )?);
         let generation = next_scan_generation(self.db.conn(), root.id)?;
 
         info!(
@@ -114,7 +128,7 @@ impl<'a> LibraryScanner<'a> {
         let mut folder = FolderArtwork::default();
         let mut checked_folder = None;
         if self.automatic {
-            stability::observe(self.db.conn(), &canonical_root)?;
+            stability::observe(self.db.conn(), &canonical_root, self.proceed)?;
         }
         self.db.conn().execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS proposed_moves(path TEXT UNIQUE,old_id INTEGER,stamp INTEGER,size INTEGER,partial TEXT,digest TEXT);
@@ -122,6 +136,7 @@ impl<'a> LibraryScanner<'a> {
              DELETE FROM proposed_moves;")?;
 
         for entry in WalkDir::new(&canonical_root).follow_links(false) {
+            continuing(self.proceed)?;
             let entry = match entry {
                 Ok(e) => e,
                 Err(err) => {
@@ -183,7 +198,28 @@ impl<'a> LibraryScanner<'a> {
             self.flush_batch(root.id, generation, &mut batch)?;
         }
 
-        self.finish_moves(root.id, generation, &mut report)?;
+        self.check()?;
+        if report.failed == 0 {
+            self.finish_moves(root.id, generation, &mut report)?;
+        }
+        if report.scanned_files == 0
+            && report.failed == 0
+            && self.db.conn().query_row(
+                "SELECT EXISTS(SELECT 1 FROM tracks WHERE root_id=?1 AND is_missing=0)",
+                [root.id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            stable_wait(self.proceed)?;
+            for entry in WalkDir::new(&canonical_root).follow_links(false) {
+                continuing(self.proceed)?;
+                let item = entry.map_err(|err| SpotibeeError::Offline(err.to_string()))?;
+                if item.file_type().is_file() && is_supported_audio_file(item.path()) {
+                    return Err(SpotibeeError::Offline("árvore em alteração".into()));
+                }
+            }
+        }
+        self.check()?;
 
         // Uma entrada não visitada pode estar apenas inacessível. Só reconciliar
         // e registrar a conclusão se toda a raiz tiver sido lida com sucesso.
@@ -197,6 +233,7 @@ impl<'a> LibraryScanner<'a> {
             let tx = self.db.conn_mut().transaction()?;
             let counts = reconcile_missing(&tx, root.id, generation, options.prune)?;
             update_root_last_scan(&tx, root.id)?;
+            check_origin(self.origin.as_ref(), self.proceed)?;
             tx.commit()?;
             counts
         };
@@ -220,6 +257,10 @@ impl<'a> LibraryScanner<'a> {
         );
 
         Ok(report)
+    }
+
+    fn check(&self) -> Result<()> {
+        check_origin(self.origin.as_ref(), self.proceed)
     }
 
     fn classify_file(
@@ -286,7 +327,12 @@ impl<'a> LibraryScanner<'a> {
             let possible:bool=conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tracks WHERE root_id=?1 AND content_hash=?2 AND file_size=?3
                  AND scan_generation<?4 AND full_hash IS NOT NULL)",params![root_id,hash,size,generation],|r|r.get(0))?;
-            if possible && let Some(digest) = signature(path, size, mtime_ns, || Ok(true))? {
+            if possible
+                && let Some(digest) = signature(path, size, mtime_ns, || {
+                    continuing(self.proceed)?;
+                    Ok(true)
+                })?
+            {
                 let old=conn.query_row(
                     "SELECT min(id) FROM tracks WHERE root_id=?1 AND full_hash=?2 HAVING count(*)=1",
                     params![root_id,digest], |r| r.get::<_,i64>(0)).optional()?;
@@ -348,7 +394,13 @@ impl<'a> LibraryScanner<'a> {
                 let digest: String = r.get(6)?;
                 let absent = !Path::new(&r.get::<_, String>(7)?).try_exists()?;
                 let unique = r.get::<_, bool>(8)?;
-                if signature(&path, size, stamp, || Ok(true))?.as_ref() != Some(&digest) {
+                if signature(&path, size, stamp, || {
+                    continuing(self.proceed)?;
+                    Ok(true)
+                })?
+                .as_ref()
+                    != Some(&digest)
+                {
                     return Err(SpotibeeError::InvalidInput(
                         "Arquivo alterado durante a varredura".into(),
                     ));
@@ -371,6 +423,7 @@ impl<'a> LibraryScanner<'a> {
             if batch.is_empty() {
                 break;
             }
+            self.check()?;
             let tx = self.db.conn_mut().transaction()?;
             for (old, input, digest) in batch {
                 let id = upsert_scanned_track(&tx, root, generation, old, &input)?;
@@ -384,6 +437,7 @@ impl<'a> LibraryScanner<'a> {
                     report.added += 1;
                 }
             }
+            check_origin(self.origin.as_ref(), self.proceed)?;
             tx.commit()?;
         }
         Ok(())
@@ -395,6 +449,7 @@ impl<'a> LibraryScanner<'a> {
         generation: i64,
         batch: &mut Vec<PendingAction>,
     ) -> Result<()> {
+        self.check()?;
         let tx = self.db.conn_mut().transaction()?;
         for action in batch.drain(..) {
             match action {
@@ -421,9 +476,35 @@ impl<'a> LibraryScanner<'a> {
                 }
             }
         }
+        check_origin(self.origin.as_ref(), self.proceed)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn continuing(proceed: &dyn Fn() -> bool) -> Result<()> {
+    if !proceed() {
+        return Err(SpotibeeError::Offline(
+            "passagem interrompida ou nova alteração pendente".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_origin(origin: Option<&origin::Origin>, proceed: &dyn Fn() -> bool) -> Result<()> {
+    continuing(proceed)?;
+    if let Some(o) = origin {
+        o.check()?
+    }
+    continuing(proceed)
+}
+
+fn stable_wait(proceed: &dyn Fn() -> bool) -> Result<()> {
+    for _ in 0..30 {
+        continuing(proceed)?;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    continuing(proceed)
 }
 
 pub(crate) fn lock_root(db: &Database, root_id: i64) -> Result<Option<fs::File>> {

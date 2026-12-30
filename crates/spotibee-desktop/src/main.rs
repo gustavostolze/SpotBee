@@ -124,6 +124,7 @@ impl eframe::App for App {
             }
         }
 
+        self.import.schedule(&self.config, ctx);
         self.catalog.poll(ctx);
         if let Some(queue) = self.catalog.lists.queued.take() {
             let (batch, first, next) = *queue;
