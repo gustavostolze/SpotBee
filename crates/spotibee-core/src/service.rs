@@ -5,6 +5,7 @@ mod home;
 pub mod preferences;
 pub(crate) mod presets;
 pub mod session;
+pub(crate) mod smart;
 pub mod verification;
 
 use std::cell::RefCell;

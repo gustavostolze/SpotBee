@@ -1,5 +1,6 @@
 pub mod library;
 pub mod playback;
+pub mod smart;
 pub mod track;
 
 pub use library::{

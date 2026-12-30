@@ -578,3 +578,16 @@ A migração 0017 guarda presets compartilhados com ID estável, revisão e form
 Na CLI, `eq set 62 3` e `eq set pre -4` ajustam a curva. `eq create "Fone de casa"` cria uma cópia. `eq list` mostra ID e revisão usados por `select`, `duplicate`, `rename`, `save` e `delete`. Usar `eq flat`, `eq on`, `eq off`, `eq status --rate 32000` e, no player interativo, `e` para recarregar. Desktop F10 → Equalizador permite aplicar presets, atualizar, ligar, desligar e restaurar Plano.
 
 A estimativa de risco assume entrada de pico unitário após ReplayGain. `OutputMetrics::clipped_samples` conta por controlador as amostras efetivamente limitadas após o volume, inclusive em modo neutro. O callback acumula localmente e publica por incremento atômico se houver ultrapassagens.
+
+### 3.5.1 · Documento de playlist inteligente
+
+`SmartRule::parse` aceita JSON de até 64 KiB, versão 1, máximo de 64 condições, cinco níveis de grupos e 256 caracteres por texto. O predicado de `LibraryService::matches_smart` testa uma faixa disponível por ID. Só literais dos enums formam SQL. Todos os valores são vinculados.
+
+```json
+{"version":1,"rule":{"all":[{"favorite":true},{"text":["genre",{"eq":"Rock"}]},{"any":["never_played",{"time":["last_played",{"older_days":90}]}]}]},"order":"last_played","never_first":true,"limit":50}
+```
+
+- Usar `all`, `any`, `not`, `"available"`, `"unrated"`, `"never_played"` e `{"favorite":false}`. Uma ausência continua desconhecida sob negação. Grupos vazios são inválidos.
+- `text` admite title, artist, album_artist, album, genre, comment, mood, label, grouping, isrc e initial_key. Operadores eq, contains, starts_with, present e absent. Comparações literais ignoram caixa e acentos. Incluir participações, excluir compositores sem crédito de intérprete.
+- `number` admite year, duration_ms, rating em estrelas, plays e bpm. Usar eq, lt, le, gt, ge ou between com dois limites inclusivos. BPM aceita decimais positivos com ponto ou inteiros positivos. Comparar nota na escala original sem arredondar dados legados.
+- `time` usa last_played ou added com before e since em segundos Unix ou last_days e older_days em períodos de 24 h. A ordem padrão é title crescente. Também aceitar artist, album, year, duration_ms, rating, plays, last_played ou added. Opções descending, never_first somente em last_played e limit inteiro positivo.

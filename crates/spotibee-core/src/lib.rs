@@ -20,6 +20,7 @@ pub use error::{Result, SpotibeeError};
 pub use model::playback::{
     FailureKind, NextOccurrence, PlaybackFailure, PlaybackStart, StartCursor,
 };
+pub use model::smart::SmartRule;
 pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, CoverEdit, Directory, Entry, ExtraTag,
     HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PendingOccurrence,

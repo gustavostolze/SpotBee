@@ -64,6 +64,21 @@ pub(crate) fn fold(value: &str) -> String {
 fn register_search(conn: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("smart_bpm", 1, flags, |ctx| {
+        Ok(ctx
+            .get_raw(0)
+            .as_str()
+            .ok()
+            .and_then(crate::model::smart::parse_bpm))
+    })?;
+    conn.create_scalar_function("smart_fold", 1, flags, |ctx| {
+        Ok(ctx
+            .get_raw(0)
+            .as_str()
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(fold))
+    })?;
     conn.create_scalar_function("matches_filter", -1, flags, |ctx| {
         let query = ctx.get_or_create_aux(0, |v| v.as_str().map(fold))?;
         let mut fields = String::new();
