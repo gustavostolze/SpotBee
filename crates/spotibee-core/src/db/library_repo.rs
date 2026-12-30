@@ -135,30 +135,6 @@ pub fn find_existing_track_meta(
     Ok(row)
 }
 
-pub fn find_moved_track_candidates(
-    conn: &Connection,
-    root_id: i64,
-    content_hash: &str,
-    file_size: i64,
-    current_generation: i64,
-) -> Result<Vec<(i64, PathBuf)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, path FROM tracks
-         WHERE root_id = ?1
-           AND content_hash = ?2
-           AND file_size = ?3
-           AND scan_generation < ?4
-         ORDER BY is_missing DESC, id ASC",
-    )?;
-    let rows = stmt
-        .query_map(
-            params![root_id, content_hash, file_size, current_generation],
-            |row| Ok((row.get(0)?, PathBuf::from(row.get::<_, String>(1)?))),
-        )?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
 pub fn touch_track_generation(
     conn: &Connection,
     track_id: i64,

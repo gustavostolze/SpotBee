@@ -15,6 +15,8 @@ enum Event {
 pub struct Import {
     events: Option<Receiver<Event>>,
     scanner: Option<thread::JoinHandle<()>>,
+    verification: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
+    verify_config: Option<AppConfig>,
     closing: bool,
     pub status: String,
     pub warning: bool,
@@ -66,7 +68,40 @@ impl Import {
         }
     }
 
+    fn stop_verification(&mut self) {
+        if let Some((cancel, worker)) = self.verification.take() {
+            let _ = cancel.send(());
+            if worker.join().is_err() {
+                tracing::warn!("Verificação interrompida");
+            }
+        }
+    }
+
+    fn verify(&mut self) {
+        let Some(config) = self.verify_config.take() else {
+            return;
+        };
+        let (cancel, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("spotibee-verify".into())
+            .spawn(move || {
+                let result = LibraryService::open(&config).and_then(|library| {
+                    library.verify_content(false, || {
+                        !matches!(rx.try_recv(), Err(TryRecvError::Empty))
+                    })
+                });
+                if let Err(error) = result {
+                    tracing::warn!(%error,"Verificação adiada");
+                }
+            }) {
+            Ok(worker) => self.verification = Some((cancel, worker)),
+            Err(error) => tracing::warn!(%error,"Falha ao iniciar verificação"),
+        }
+    }
+
     fn scan(&mut self, folder: Option<std::path::PathBuf>, config: AppConfig, ctx: Context) {
+        self.stop_verification();
+        self.verify_config = Some(config.clone());
         let (tx, events) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("spotibee-scan".into())
@@ -194,6 +229,9 @@ impl Import {
                         }
                     }
                     self.join_scanner();
+                    if !self.closing {
+                        self.verify();
+                    }
                     return true;
                 }
                 Err(TryRecvError::Empty) => return false,
@@ -211,6 +249,7 @@ impl Import {
 
 impl Drop for Import {
     fn drop(&mut self) {
+        self.stop_verification();
         self.join_scanner();
     }
 }

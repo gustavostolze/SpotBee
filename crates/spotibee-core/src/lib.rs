@@ -23,3 +23,4 @@ pub use model::{
 pub use scanner::ScanOptions;
 pub use service::LibraryService;
 pub use service::batch::{Batch, BatchAction, Destination, Duplicates, Selection};
+pub use service::verification::{Reconciliation, VerificationProgress};

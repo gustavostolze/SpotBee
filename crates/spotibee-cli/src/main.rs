@@ -30,8 +30,38 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Verify {
+    Status,
+    Pause,
+    Resume,
+    Start,
+    Enable,
+    Disable,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum MoveAction {
+    List,
+    Independent,
+    Defer,
+    Associate,
+    KeepOldRating,
+    KeepNewRating,
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Controla assinaturas completas em segundo plano.
+    Verify { action: Verify },
+    /// Lista ou confirma uma associação de arquivo ausente.
+    Reconcile {
+        missing: i64,
+        action: MoveAction,
+        present: Option<i64>,
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
     /// Indexa (ou atualiza incrementalmente) uma pasta de músicas no SQLite.
     Scan {
         /// Caminho da pasta de músicas.
@@ -93,6 +123,53 @@ fn main() -> Result<()> {
     let mut library = LibraryService::open(&config)?;
 
     match cli.command {
+        Commands::Verify { action } => {
+            match action {
+                Verify::Status => {}
+                Verify::Pause => library.configure_verification(None, Some(true))?,
+                Verify::Disable => library.configure_verification(Some(false), None)?,
+                Verify::Resume | Verify::Start | Verify::Enable => {
+                    library.configure_verification(
+                        matches!(action, Verify::Enable).then_some(true),
+                        Some(false),
+                    )?;
+                    library.verify_content(!matches!(action, Verify::Enable), || false)?;
+                }
+            }
+            let p = library.verification_progress()?;
+            println!(
+                "Verificadas {} · pendentes {} · indisponíveis {} · automático {} · pausa {}",
+                p.verified, p.pending, p.unavailable, p.automatic, p.paused
+            );
+            Ok(())
+        }
+        Commands::Reconcile {
+            missing,
+            action,
+            present,
+            after,
+        } => {
+            use spotibee_core::Reconciliation as R;
+            let decision = match action {
+                MoveAction::List => {
+                    for id in library.move_candidates(missing, after)? {
+                        println!("{id}");
+                    }
+                    return Ok(());
+                }
+                MoveAction::Independent => R::Independent,
+                MoveAction::Defer => R::Defer,
+                MoveAction::Associate => R::Associate,
+                MoveAction::KeepOldRating => R::KeepOldRating,
+                MoveAction::KeepNewRating => R::KeepNewRating,
+            };
+            library.reconcile_move(
+                missing,
+                present.ok_or_else(|| anyhow::anyhow!("Informe o ID da faixa disponível"))?,
+                decision,
+            )?;
+            Ok(())
+        }
         Commands::Scan { path, prune } => commands::scan::run(&mut library, &path, prune),
         Commands::List {
             artist,

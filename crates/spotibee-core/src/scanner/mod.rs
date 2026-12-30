@@ -1,16 +1,17 @@
-use std::collections::HashSet;
+use crate::service::verification::signature;
+use rusqlite::{OptionalExtension, params};
 use std::fs;
 use std::path::Path;
 use std::time::{Instant, UNIX_EPOCH};
 
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use walkdir::WalkDir;
 
 use crate::db::Database;
 use crate::db::library_repo::{
-    ArtworkRecordInput, ScannedTrackInput, find_existing_track_meta, find_moved_track_candidates,
-    next_scan_generation, reconcile_missing, register_or_get_root, touch_track_generation,
-    update_external_artwork, update_root_last_scan, upsert_scanned_track,
+    ArtworkRecordInput, ScannedTrackInput, find_existing_track_meta, next_scan_generation,
+    reconcile_missing, register_or_get_root, touch_track_generation, update_external_artwork,
+    update_root_last_scan, upsert_scanned_track,
 };
 use crate::error::{Result, SpotibeeError};
 use crate::metadata::artwork::FolderArtwork;
@@ -97,7 +98,10 @@ impl<'a> LibraryScanner<'a> {
         };
         let mut batch: Vec<PendingAction> = Vec::with_capacity(BATCH_SIZE);
         let mut folder = FolderArtwork::default();
-        let mut claimed_moved_ids: HashSet<i64> = HashSet::new();
+        self.db.conn().execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS proposed_moves(path TEXT UNIQUE,old_id INTEGER,stamp INTEGER,size INTEGER,partial TEXT,digest TEXT);
+             CREATE INDEX IF NOT EXISTS temp.proposed_id ON proposed_moves(old_id);
+             DELETE FROM proposed_moves;")?;
 
         for entry in WalkDir::new(&canonical_root).follow_links(false) {
             let entry = match entry {
@@ -125,18 +129,12 @@ impl<'a> LibraryScanner<'a> {
                 current_path: path.to_path_buf(),
             });
 
-            match self.classify_file(
-                root.id,
-                generation,
-                path,
-                &mut claimed_moved_ids,
-                &mut folder,
-            ) {
-                Ok((action, outcome)) => {
+            match self.classify_file(root.id, generation, path, &mut folder) {
+                Ok(None) => continue,
+                Ok(Some((action, outcome))) => {
                     match outcome {
                         FileOutcome::Added => report.added += 1,
                         FileOutcome::Updated => report.updated += 1,
-                        FileOutcome::Moved => report.moved += 1,
                         FileOutcome::Unchanged => report.unchanged += 1,
                     }
                     batch.push(action);
@@ -153,14 +151,14 @@ impl<'a> LibraryScanner<'a> {
 
             if batch.len() >= BATCH_SIZE {
                 self.flush_batch(root.id, generation, &mut batch)?;
-                // Após o commit, a própria geração exclui IDs já movidos.
-                claimed_moved_ids.clear();
             }
         }
 
         if !batch.is_empty() {
             self.flush_batch(root.id, generation, &mut batch)?;
         }
+
+        self.finish_moves(root.id, generation, &mut report)?;
 
         // Uma entrada não visitada pode estar apenas inacessível. Só reconciliar
         // e registrar a conclusão se toda a raiz tiver sido lida com sucesso.
@@ -204,9 +202,8 @@ impl<'a> LibraryScanner<'a> {
         root_id: i64,
         generation: i64,
         path: &Path,
-        claimed_moved_ids: &mut HashSet<i64>,
         folder: &mut FolderArtwork,
-    ) -> Result<(PendingAction, FileOutcome)> {
+    ) -> Result<Option<(PendingAction, FileOutcome)>> {
         let meta = fs::metadata(path)?;
         let file_size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
         let mtime_ns = modified_time_ns(&meta);
@@ -224,8 +221,7 @@ impl<'a> LibraryScanner<'a> {
                 (file_size, track.content_hash, true)
             } else {
                 let (size, hash) = compute_partial_hash(path)?;
-                let unchanged = size == track.file_size && hash == track.content_hash;
-                (size, hash, unchanged)
+                (size, hash, false)
             };
             // Capas de bancos antigos têm origem desconhecida. Nesse caso,
             // reler as tags uma vez antes de aceitar alterações na pasta.
@@ -233,42 +229,44 @@ impl<'a> LibraryScanner<'a> {
                 if !embedded {
                     let artwork = folder.external(path, self.artwork_cache_dir)?;
                     if artwork.map(|a| &a.hash) != track.artwork_hash.as_ref() {
-                        return Ok((
+                        return Ok(Some((
                             PendingAction::Artwork {
                                 track_id: track.id,
                                 mtime_ns,
                                 artwork: artwork.cloned(),
                             },
                             FileOutcome::Updated,
-                        ));
+                        )));
                     }
                 }
-                return Ok((
+                return Ok(Some((
                     PendingAction::Touch {
                         track_id: track.id,
                         updated_mtime_ns: (!same_stat).then_some(mtime_ns),
                     },
                     FileOutcome::Unchanged,
-                ));
+                )));
             }
             (Some(track.id), FileOutcome::Updated, size, hash)
         } else {
             let (size, hash) = compute_partial_hash(path)?;
-            let candidates =
-                find_moved_track_candidates(self.db.conn(), root_id, &hash, size, generation)?;
-            let mut moved_id = None;
-            for (id, old_path) in candidates {
-                if !claimed_moved_ids.contains(&id) && !old_path.try_exists()? {
-                    moved_id = Some(id);
-                    break;
+            let conn = self.db.conn();
+            let possible:bool=conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tracks WHERE root_id=?1 AND content_hash=?2 AND file_size=?3
+                 AND scan_generation<?4 AND full_hash IS NOT NULL)",params![root_id,hash,size,generation],|r|r.get(0))?;
+            if possible && let Some(digest) = signature(path, size, mtime_ns, || Ok(true))? {
+                let old=conn.query_row(
+                    "SELECT min(id) FROM tracks WHERE root_id=?1 AND full_hash=?2 HAVING count(*)=1",
+                    params![root_id,digest], |r| r.get::<_,i64>(0)).optional()?;
+                if let Some(old) = old {
+                    conn.execute(
+                        "INSERT INTO proposed_moves VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![path.to_string_lossy(), old, mtime_ns, size, hash, digest],
+                    )?;
+                    return Ok(None);
                 }
             }
-            let outcome = if moved_id.is_some() {
-                FileOutcome::Moved
-            } else {
-                FileOutcome::Added
-            };
-            (moved_id, outcome, size, hash)
+            (None, FileOutcome::Added, size, hash)
         };
 
         // Uma mudança de caminho afeta o título derivado do nome e a capa externa.
@@ -280,17 +278,82 @@ impl<'a> LibraryScanner<'a> {
             self.artwork_cache_dir,
             folder,
         )?;
-        if let (Some(id), FileOutcome::Moved) = (existing_id, &outcome) {
-            claimed_moved_ids.insert(id);
-            debug!(track_id = id, new_path = %path.display(), "arquivo movido/renomeado detectado");
+        if modified_time_ns(&path.metadata()?) != mtime_ns {
+            return Err(SpotibeeError::InvalidInput(
+                "Arquivo alterado durante a leitura".into(),
+            ));
         }
-        Ok((
+        Ok(Some((
             PendingAction::Upsert {
                 existing_id,
                 input: Box::new(scanned),
             },
             outcome,
-        ))
+        )))
+    }
+
+    // Só após descobrir todas as cópias é possível confirmar uma sucessora.
+    fn finish_moves(&mut self, root: i64, generation: i64, report: &mut ScanReport) -> Result<()> {
+        let mut cursor = 0;
+        loop {
+            let mut stmt = self.db.conn().prepare(
+                "SELECT p.rowid,p.path,p.old_id,p.stamp,p.size,p.partial,p.digest,t.path,
+                 t.scan_generation<?2 AND t.full_hash=p.digest AND NOT EXISTS
+                 (SELECT 1 FROM proposed_moves x WHERE x.old_id=p.old_id AND x.rowid!=p.rowid)
+                 FROM proposed_moves p JOIN tracks t ON t.id=p.old_id
+                 WHERE p.rowid>?1 ORDER BY p.rowid LIMIT 250",
+            )?;
+            let mut rows = stmt.query(params![cursor, generation])?;
+            let mut batch = Vec::new();
+            while let Some(r) = rows.next()? {
+                cursor = r.get(0)?;
+                let path = std::path::PathBuf::from(r.get::<_, String>(1)?);
+                let old: i64 = r.get(2)?;
+                let stamp = r.get(3)?;
+                let size = r.get(4)?;
+                let hash = r.get(5)?;
+                let digest: String = r.get(6)?;
+                let absent = !Path::new(&r.get::<_, String>(7)?).try_exists()?;
+                let unique = r.get::<_, bool>(8)?;
+                if signature(&path, size, stamp, || Ok(true))?.as_ref() != Some(&digest) {
+                    return Err(SpotibeeError::InvalidInput(
+                        "Arquivo alterado durante a varredura".into(),
+                    ));
+                }
+                let input = crate::metadata::extract_track_metadata(
+                    &path,
+                    size,
+                    stamp,
+                    hash,
+                    self.artwork_cache_dir,
+                )?;
+                batch.push((
+                    (report.failed == 0 && absent && unique).then_some(old),
+                    input,
+                    digest,
+                ));
+            }
+            drop(rows);
+            drop(stmt);
+            if batch.is_empty() {
+                break;
+            }
+            let tx = self.db.conn_mut().transaction()?;
+            for (old, input, digest) in batch {
+                let id = upsert_scanned_track(&tx, root, generation, old, &input)?;
+                tx.execute(
+                    "UPDATE tracks SET full_hash=?1 WHERE id=?2",
+                    params![digest, id],
+                )?;
+                if old.is_some() {
+                    report.moved += 1;
+                } else {
+                    report.added += 1;
+                }
+            }
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     fn flush_batch(
@@ -317,7 +380,11 @@ impl<'a> LibraryScanner<'a> {
                     update_external_artwork(&tx, track_id, artwork.as_ref())?;
                 }
                 PendingAction::Upsert { existing_id, input } => {
-                    upsert_scanned_track(&tx, root_id, generation, existing_id, &input)?;
+                    let id = upsert_scanned_track(&tx, root_id, generation, existing_id, &input)?;
+                    // Neste intervalo a leitura de triagem já cobriu todos os bytes.
+                    if input.file_size <= 65536 {
+                        tx.execute("UPDATE tracks SET full_hash=content_hash WHERE id=?1", [id])?;
+                    }
                 }
             }
         }
@@ -326,7 +393,7 @@ impl<'a> LibraryScanner<'a> {
     }
 }
 
-fn lock_root(db: &Database, root_id: i64) -> Result<Option<fs::File>> {
+pub(crate) fn lock_root(db: &Database, root_id: i64) -> Result<Option<fs::File>> {
     let Some(path) = db.conn().path().filter(|path| !path.is_empty()) else {
         return Ok(None);
     };
@@ -345,11 +412,10 @@ fn lock_root(db: &Database, root_id: i64) -> Result<Option<fs::File>> {
 enum FileOutcome {
     Added,
     Updated,
-    Moved,
     Unchanged,
 }
 
-fn modified_time_ns(meta: &fs::Metadata) -> i64 {
+pub(crate) fn modified_time_ns(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -412,6 +478,43 @@ mod tests {
         }
 
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn r02_diferenca_no_meio_nao_transfere_identidade() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let old = dir.path().join("old.wav");
+        let new = dir.path().join("new.wav");
+        write_test_wav(&old, 440., 2.);
+        let mut db = Database::open_in_memory().unwrap();
+        let scan = |db: &mut Database| {
+            LibraryScanner::new(db, &cache)
+                .scan(dir.path(), ScanOptions::default(), |_| {})
+                .unwrap()
+        };
+        scan(&mut db);
+        let digest = signature(
+            &old,
+            old.metadata().unwrap().len() as i64,
+            modified_time_ns(&old.metadata().unwrap()),
+            || Ok(true),
+        )
+        .unwrap()
+        .unwrap();
+        db.conn()
+            .execute("UPDATE tracks SET full_hash=?1", [digest])
+            .unwrap();
+        let mut bytes = fs::read(&old).unwrap();
+        bytes[170_000] ^= 1;
+        fs::write(&new, bytes).unwrap();
+        assert_eq!(
+            compute_partial_hash(&old).unwrap(),
+            compute_partial_hash(&new).unwrap()
+        );
+        fs::remove_file(&old).unwrap();
+        let report = scan(&mut db);
+        assert_eq!((report.moved, report.added, report.missing), (0, 1, 1));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub(crate) mod batch;
 mod home;
+pub mod verification;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

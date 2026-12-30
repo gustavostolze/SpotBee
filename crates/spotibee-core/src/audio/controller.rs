@@ -1264,6 +1264,9 @@ impl AudioWorker {
             return 0;
         }
         let free = output.producer.slots();
+        if free > output.capacity * 3 / 4 {
+            crate::service::verification::yield_to_audio();
+        }
         let to_write = remaining.min(free);
         if to_write == 0 {
             return 0;

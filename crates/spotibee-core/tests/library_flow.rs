@@ -228,3 +228,139 @@ fn prune_nao_reutiliza_id_da_sessao_aberta_em_outra_conexao() {
     assert_eq!(resolved(), None);
     assert!(scanner.search_tracks("New", 1).unwrap()[0].id > id);
 }
+
+#[test]
+fn copia_ambigua_exige_confirmacao_e_reverte_conflito() {
+    use spotibee_core::{Reconciliation as R, db::Database};
+    for names in [["B.wav", "C.wav"], ["C.wav", "B.wav"]] {
+        let dir = tempdir().unwrap();
+        let cfg = AppConfig::from_base_dir(dir.path().join("db"));
+        let mut lib = LibraryService::open(&cfg).unwrap();
+        let old = dir.path().join("A.wav");
+        write_wav(&old, 44100, 440., 2.);
+        let scan = |lib: &mut LibraryService| {
+            lib.scan_directory(dir.path(), ScanOptions::default(), |_| {})
+                .unwrap()
+        };
+        scan(&mut lib);
+        assert_eq!(lib.verify_content(true, || false).unwrap(), 1);
+        lib.set_rating(1, Some(80)).unwrap();
+        lib.set_favorite(1, true).unwrap();
+        lib.create_playlist("Teste", None).unwrap();
+        lib.add_track_to_playlist("Teste", 1).unwrap();
+        for name in names {
+            fs::copy(&old, dir.path().join(name)).unwrap();
+        }
+        fs::remove_file(&old).unwrap();
+        let r = scan(&mut lib);
+        assert_eq!((r.added, r.missing, r.moved), (2, 1, 0));
+        assert_eq!(lib.move_candidates(1, 0).unwrap(), [2, 3]);
+        lib.reconcile_move(1, 3, R::Independent).unwrap();
+        lib.reconcile_move(1, 2, R::Defer).unwrap();
+        assert_eq!(lib.move_candidates(1, 0).unwrap(), [2]);
+        lib.set_rating(2, Some(20)).unwrap();
+        lib.add_track_to_playlist("Teste", 2).unwrap();
+        assert!(lib.reconcile_move(1, 2, R::Associate).is_err());
+        let db = Database::open(cfg.db_path()).unwrap();
+        db.conn().execute_batch("CREATE TRIGGER inject BEFORE DELETE ON tracks BEGIN SELECT raise(ABORT,'falha'); END;").unwrap();
+        assert!(lib.reconcile_move(1, 2, R::KeepNewRating).is_err());
+        assert_eq!(lib.get_track_detail(1).unwrap().unwrap().rating, Some(80));
+        assert_eq!(lib.get_track_detail(2).unwrap().unwrap().rating, Some(20));
+        db.conn().execute_batch("DROP TRIGGER inject").unwrap();
+        lib.reconcile_move(1, 2, R::KeepNewRating).unwrap();
+        assert_eq!(lib.get_track_detail(1).unwrap().unwrap().rating, Some(20));
+        assert!(lib.is_favorite(1).unwrap());
+        assert_eq!(
+            lib.get_playlist_tracks("Teste")
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            [1, 1]
+        );
+        assert!(lib.get_track_detail(2).unwrap().is_none());
+        assert_eq!(lib.get_track_detail(3).unwrap().unwrap().rating, None);
+    }
+}
+
+#[test]
+fn verificacao_concorrente_preserva_pcm_e_prova_movimentacao() {
+    use spotibee_core::audio::{AudioDecoder, DecodeOutcome};
+    let dir = tempdir().unwrap();
+    let cfg = AppConfig::from_base_dir(dir.path().join("db"));
+    let mut lib = LibraryService::open(&cfg).unwrap();
+    let old = dir.path().join("A.wav");
+    let new = dir.path().join("B.wav");
+    write_wav(&old, 44100, 440., 2.);
+    let scan = |lib: &mut LibraryService| {
+        lib.scan_directory(dir.path(), ScanOptions::default(), |_| {})
+            .unwrap()
+    };
+    scan(&mut lib);
+    let decode = || {
+        let mut decoder = AudioDecoder::open(&old, 2000).unwrap();
+        let mut samples = Vec::new();
+        let mut pcm = blake3::Hasher::new();
+        let mut count = 0;
+        while decoder.decode_next(&mut samples).unwrap() == DecodeOutcome::Samples {
+            for value in samples.drain(..) {
+                pcm.update(&value.to_le_bytes());
+                count += 1;
+            }
+        }
+        (count, pcm.finalize())
+    };
+    let reference = decode();
+    assert_eq!(reference.0, 176400);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            LibraryService::open(&cfg)
+                .unwrap()
+                .verify_content(false, || false)
+                .unwrap()
+        });
+        assert_eq!(lib.track_page("", 1, 0).unwrap().len(), 1);
+        assert_eq!(decode(), reference);
+        assert_eq!(worker.join().unwrap(), 1);
+    });
+    assert_eq!(
+        LibraryService::open(&cfg)
+            .unwrap()
+            .verify_content(true, || false)
+            .unwrap(),
+        0
+    );
+    fs::rename(&old, &new).unwrap();
+    assert_eq!(scan(&mut lib).moved, 1);
+    assert_eq!(lib.get_track_detail(1).unwrap().unwrap().title, "B");
+    fs::copy(&new, &old).unwrap();
+    assert_eq!(scan(&mut lib).added, 1);
+    assert_eq!(lib.count_tracks("").unwrap(), 2);
+}
+
+#[test]
+fn sem_referencia_antiga_ou_com_tags_novas_mantem_separadas() {
+    use std::io::Write;
+    for changed in [false, true] {
+        let temp = tempdir().unwrap();
+        let old = temp.path().join("old.wav");
+        let new = temp.path().join("new.wav");
+        write_wav(&old, 44100, 440., 1.);
+        let mut lib = LibraryService::open_in_memory(temp.path().join("cache")).unwrap();
+        lib.scan_directory(temp.path(), ScanOptions::default(), |_| {})
+            .unwrap();
+        if changed {
+            assert_eq!(lib.verify_content(true, || false).unwrap(), 1);
+        }
+        fs::rename(&old, &new).unwrap();
+        if changed {
+            let mut f = fs::OpenOptions::new().append(true).open(&new).unwrap();
+            f.write_all(b"LIST\x10\x00\x00\x00INFOINAM\x04\x00\x00\x00ABC\x00")
+                .unwrap();
+        }
+        let report = lib
+            .scan_directory(temp.path(), ScanOptions::default(), |_| {})
+            .unwrap();
+        assert_eq!((report.added, report.missing, report.moved), (1, 1, 0));
+    }
+}
