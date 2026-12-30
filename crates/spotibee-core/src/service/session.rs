@@ -145,6 +145,10 @@ impl SessionQueue {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(crate) fn gain(&self, id: i64, mode: crate::GainMode) -> Result<crate::GainChoice> {
+        Ok(super::gain::lookup(self.database()?.conn(), id, mode))
+    }
+
     pub(crate) fn refresh(&self, id: i64) -> Result<TrackSummary> {
         library_repo::get_track_summary(self.database()?.conn(), id)?
             .filter(|t| !t.is_missing)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::NextOccurrence;
+use crate::{NextOccurrence, audio::gain::GainStage};
 use preparation::Prepared;
 
 /// A conversão de A continua intacta até a decisão atômica do consumidor.
@@ -7,6 +7,7 @@ use preparation::Prepared;
 pub(super) struct Transition {
     next: Prepared,
     converter: PcmConverter,
+    gain: GainStage,
     block: Vec<f32>,
     tail: usize,
     staged: usize,
@@ -23,6 +24,7 @@ impl Transition {
         current: &PcmConverter,
         out: &AudioOutput,
         late: bool,
+        mut gain: GainStage,
     ) -> Result<Self> {
         let t = &next.target;
         let last = next.end && final_item(t.index, t.total, t.repeat_mode);
@@ -50,7 +52,15 @@ impl Transition {
         if block.len() / channels <= tail || tail >= out.capacity / channels {
             return Err(SpotibeeError::Busy);
         }
+        // Apenas o prefixo publicado sai do PCM cru. Sobras passam pelo
+        // mesmo produtor de B depois da confirmação.
+        let n = block.len().min(out.capacity / channels * channels);
+        let (end_a, start_b) = block[..n].split_at_mut(tail * channels);
+        gain.process(end_a, channels);
+        let mut gain = GainStage::new(t.gain);
+        gain.process(start_b, channels);
         Ok(Self {
+            gain,
             next,
             converter,
             block,
@@ -119,6 +129,7 @@ impl AudioWorker {
         self.pcm_offset = 0;
         self.decoder = Some(p.decoder);
         self.converter = Some(step.converter);
+        self.gain = step.gain;
         self.decoder_eof = p.end;
         self.seeked_to_end = false;
         self.tail_finished = step.last;
@@ -143,6 +154,7 @@ impl AudioWorker {
             && matches!(
                 cmd,
                 PlayerCommand::Edit(_)
+                    | PlayerCommand::Gain(_)
                     | PlayerCommand::SetRepeatMode(_)
                     | PlayerCommand::Next
                     | PlayerCommand::Previous
@@ -156,6 +168,7 @@ impl AudioWorker {
         }
         match cmd {
             PlayerCommand::Edit(_)
+            | PlayerCommand::Gain(_)
             | PlayerCommand::SetRepeatMode(_)
             | PlayerCommand::Edited(..) => {
                 if step.staged == 0 || out.revoke() {
@@ -213,7 +226,7 @@ impl AudioWorker {
             && self.preparation.done
             && let Some(p) = self.preparation.take()
         {
-            match Transition::new(p, conv, out, self.tail_finished) {
+            match Transition::new(p, conv, out, self.tail_finished, self.gain) {
                 Ok(step) => self.transition = Some(step),
                 Err(e) => {
                     self.preparation.done = true;

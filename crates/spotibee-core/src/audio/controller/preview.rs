@@ -5,6 +5,7 @@ pub(super) type PreviewResult = Result<Option<NextOccurrence>>;
 
 pub(super) struct Preview {
     pub mode: RepeatMode,
+    gain: crate::GainMode,
     session: u64,
     revision: u64,
     from_index: usize,
@@ -14,12 +15,25 @@ pub(super) struct Preview {
 
 impl Preview {
     pub fn complete(self, result: Result<Option<PlaybackQueue>>) {
+        self.complete_using(result, |_, mode| gain::unavailable(mode))
+    }
+
+    pub fn complete_using(
+        self,
+        result: Result<Option<PlaybackQueue>>,
+        lookup: impl FnOnce(i64, crate::GainMode) -> crate::GainChoice,
+    ) {
         let target = result.and_then(|target| {
             let Some(q) = target else { return Ok(None) };
             let Some((track, index)) = q.current().zip(q.current_index()) else {
                 return Err(SpotibeeError::Queue("previsão sem ocorrência".into()));
             };
             Ok(Some(NextOccurrence {
+                gain: if self.gain == crate::GainMode::Off {
+                    Default::default()
+                } else {
+                    lookup(track.id, self.gain)
+                },
                 session: self.session,
                 revision: self.revision,
                 origin: self.origin,
@@ -59,6 +73,7 @@ impl AudioWorker {
             from_index,
             origin: self.queue.active_id,
             mode: self.queue.repeat_mode(),
+            gain: self.gain_mode,
         };
         if let Some(nav) = &self.navigation {
             if nav.pending != 0 {

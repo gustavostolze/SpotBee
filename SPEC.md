@@ -546,3 +546,9 @@ O decoder delega os recortes indicados de MP3 e Vorbis ao Symphonia 0.5.5. Para 
 `LibraryService::replay_gain` consulta só os quatro campos da faixa pelo ID. Desligado é o padrão e dispensa consulta. Faixa só aceita ganho individual. Álbum prioriza o ganho comum, inclusive zero, e tenta a faixa quando necessário. A escolha distingue dados ausentes, inválidos e consulta indisponível. Sem ganho, um pico isolado não inicia a correção.
 
 Aceitar valores finitos e sufixo dB opcional, uma vez e sem diferenciar caixa. O fator linear precisa permanecer positivo e finito em f32. O pico deve ser positivo, finito e ter recíproco diferente de zero em f32. Preservar valores acima de 1. Nenhuma análise em massa ou escrita no arquivo.
+
+### 3.3.2 · Ganho no produtor
+
+`PlayerController::set_replay_gain` seleciona o modo. A consulta da ocorrência é feita no leitor do catálogo ou da fila da CLI. Sem fonte de dados ou se a consulta da faixa atual não responder em 30 ms, o ganho fica neutro. A previsão de B é revalidada antes de entrar no anel. O modo desligado evita a consulta e preserva as amostras. A correção usa `min(10^(dB/20), 1/pico)` depois da conversão de taxa e canais. Na falta de pico não amplifica. Para pico individual maior que o do álbum, respeita o teto mais restritivo.
+
+Mudanças manuais partem do fator corrente em 10 ms de áudio novo e respeitam imediatamente o novo teto. O anel existente continua tocando. A passagem natural aplica o ganho de cada ocorrência a partir do seu primeiro frame, inclusive quando o filtro usa antecipação. O teto declarado não protege de picos de conversão ou de aumentos posteriores no EQ e no volume mestre.

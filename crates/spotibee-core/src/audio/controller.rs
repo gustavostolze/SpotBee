@@ -1,3 +1,4 @@
+mod gain;
 mod preparation;
 #[cfg(test)]
 mod preparation_tests;
@@ -30,6 +31,7 @@ const RING_WAIT_MS: u64 = 5;
 
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
+    Gain(crate::GainMode),
     Preview(Sender<preview::PreviewResult>),
     Freeze(Sender<Result<bool>>),
     RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState, bool)>),
@@ -91,6 +93,7 @@ struct SaveAck {
 }
 
 enum QueueRequest {
+    Gain(gain::Query),
     Confirm(Arc<()>, Box<crate::NextOccurrence>),
     Preview(preview::Preview),
     Save(Arc<()>, PlaybackState, Option<i64>, bool, Option<SaveAck>),
@@ -288,7 +291,7 @@ impl PlayerController {
             queue.first.clone(),
             queue.start,
             queue.count,
-            Some(queue.seek_ms),
+            Some(queue.clone()),
             move |limit, offset| pages.page(limit, offset),
             move |id| refresh.refresh(id),
         )
@@ -311,10 +314,11 @@ impl PlayerController {
         track: TrackSummary,
         index: usize,
         total: usize,
-        session_seek: Option<u64>,
+        session_queue: Option<crate::SessionQueue>,
         fetch: impl FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send + 'static,
         mut refresh: impl FnMut(i64) -> Result<TrackSummary> + Send + 'static,
     ) -> Result<()> {
+        let session_seek = session_queue.as_ref().map(|q| q.seek_ms);
         let mut queue = PlaybackQueue::paged(track.clone(), index, total, Box::new(fetch))?;
         let initial = queue.current_only(track);
         let (requests, input) = self.cmd_tx.related();
@@ -322,8 +326,18 @@ impl PlayerController {
         let output = self.cmd_tx.clone();
         self.read_queue(Box::new(move || {
             let mut first = true;
+            let lookup = |id, mode| {
+                session_queue
+                    .as_ref()
+                    .and_then(|q| q.gain(id, mode).ok())
+                    .unwrap_or_else(|| gain::unavailable(mode))
+            };
             for request in input {
                 let (step, mode, session) = match request {
+                    QueueRequest::Gain(q) => {
+                        let _ = q.reply.send(lookup(q.id, q.mode));
+                        continue;
+                    }
                     QueueRequest::Confirm(session, t) => {
                         if let Err(err) = transition::confirm_memory(&mut queue, &t) {
                             let _ = output
@@ -340,7 +354,7 @@ impl PlayerController {
                                 .id;
                             Ok(Some(q.current_only(refresh(id)?)))
                         });
-                        request.complete(result);
+                        request.complete_using(result, lookup);
                         continue;
                     }
                     QueueRequest::Save(..)
@@ -510,6 +524,14 @@ impl PlayerController {
         let mut starts = crate::StartCursor::default();
         for request in input {
             let reply = match request {
+                QueueRequest::Gain(query) => {
+                    let choice = source.as_ref().map_or_else(
+                        |_| gain::unavailable(query.mode),
+                        |q| q.gain(query.id, query.mode),
+                    );
+                    let _ = query.reply.send(choice);
+                    continue;
+                }
                 QueueRequest::Confirm(session, t) => {
                     let result = source
                         .as_mut()
@@ -536,7 +558,11 @@ impl PlayerController {
                         .as_ref()
                         .map_err(|e| SpotibeeError::Queue(e.to_string()))
                         .and_then(|q| q.preview(request.mode));
-                    request.complete(result);
+                    request.complete_using(result, |id, mode| {
+                        source
+                            .as_ref()
+                            .map_or_else(|_| gain::unavailable(mode), |q| q.gain(id, mode))
+                    });
                     continue;
                 }
                 QueueRequest::Save(session, state, id, ended, ack) => {
@@ -835,6 +861,9 @@ struct AudioWorker {
     recovery: Option<recovery::Recovery>,
     watchdog: recovery::Watchdog,
     opening: Arc<std::sync::atomic::AtomicBool>,
+    gain_mode: crate::GainMode,
+    gain: crate::audio::gain::GainStage,
+    gain_query: Option<gain::Pending>,
     transition: Option<transition::Transition>,
     after_boundary: std::collections::VecDeque<PlayerCommand>,
     tail_finished: bool,
@@ -878,6 +907,9 @@ impl AudioWorker {
             recovery: None,
             watchdog: Default::default(),
             opening: Arc::default(),
+            gain_mode: Default::default(),
+            gain: Default::default(),
+            gain_query: None,
             transition: None,
             after_boundary: Default::default(),
             tail_finished: false,
@@ -1034,6 +1066,13 @@ impl AudioWorker {
             self.preparation.cancel();
         }
         match cmd {
+            PlayerCommand::Gain(mode) => {
+                if mode != self.gain_mode {
+                    self.gain_mode = mode;
+                    self.preparation.cancel();
+                    self.request_gain(self.decoder.is_none() || self.start_at.is_some());
+                }
+            }
             PlayerCommand::Preview(reply) => self.preview(reply),
             PlayerCommand::RetryOutput => self.retry_output(),
             PlayerCommand::SessionError(session, message) => {
@@ -1548,6 +1587,7 @@ impl AudioWorker {
             .unwrap_or(0);
         self.atomics.set_played_frames(initial_frames);
         self.start_at = Some(self.atomics.metrics().media_frames);
+        self.request_gain(true);
         self.seeked_to_end = false;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
@@ -1637,6 +1677,9 @@ impl AudioWorker {
         if self.status != PlaybackStatus::Playing || self.decoder.is_none() {
             return;
         }
+        if !self.gain_ready() {
+            return;
+        }
         if self.event_tx.saturated() && self.decoder_eof && self.transition.is_none() {
             thread::sleep(Duration::from_millis(RING_WAIT_MS));
             return;
@@ -1717,7 +1760,8 @@ impl AudioWorker {
         }
 
         if let Ok(mut chunk) = output.producer.write_chunk(to_write) {
-            let src = &self.pcm_buf[self.pcm_offset..self.pcm_offset + to_write];
+            let src = &mut self.pcm_buf[self.pcm_offset..self.pcm_offset + to_write];
+            self.gain.process(src, channels);
             let (first, second) = chunk.as_mut_slices();
             let first_len = first.len();
             first.copy_from_slice(&src[..first_len]);
@@ -1751,6 +1795,8 @@ impl AudioWorker {
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
+        self.gain_query = None;
+        self.gain = Default::default();
         self.start_at = None;
         self.resume_next = false;
         self.cancel_transition();

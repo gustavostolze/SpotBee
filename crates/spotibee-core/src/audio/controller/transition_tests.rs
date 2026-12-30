@@ -318,3 +318,76 @@ fn passagem_revogada_descarta_influencia_da_candidata_no_filtro() {
     assert_eq!(w.queue.current().unwrap().id, 3);
     assert_eq!(clock.metrics().missing_frames, 0);
 }
+
+#[test]
+fn ganho_troca_no_frame_exato_e_nao_altera_volume_ou_historico() {
+    use crate::{GainMode, ReplayGain, audio::gain::GainStage};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = track(1, "A");
+    let mut b = track(2, "B");
+    a.path = tmp.path().join("a.wav");
+    b.path = tmp.path().join("b.wav");
+    split(&a.path, 48000, &[8192; 120]);
+    split(&b.path, 48000, &[8192; 480]);
+    let (events, rx) = mailbox::channel();
+    let clock = Arc::new(SharedAudioAtomics::new(1.));
+    let mut w = AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
+    let (device, mut consumer) = AudioOutput::simulated();
+    w.output = Some(device);
+    w.queue = PlaybackQueue::single(a.clone(), 0, 2);
+    let d = AudioDecoder::open(&a.path, 0).unwrap();
+    w.converter = Some(PcmConverter::for_output(d.spec(), 48000, 2).unwrap());
+    w.decoder = Some(d);
+    w.status = PlaybackStatus::Playing;
+    let (requests, input) = mailbox::channel();
+    w.navigation = Some(Navigation {
+        requests,
+        session: Arc::new(()),
+        pending: 0,
+        failed: 0,
+        staged: false,
+    });
+    let choice = |db| {
+        ReplayGain {
+            track_gain_db: Some(db),
+            track_peak: Some(0.8),
+            ..Default::default()
+        }
+        .choose(GainMode::Track)
+    };
+    w.gain_mode = GainMode::Track;
+    w.gain = GainStage::new(choice(-6.));
+    let start = Instant::now();
+    while w.transition.is_none() {
+        if let Ok(QueueRequest::Preview(req)) = input.try_recv() {
+            req.complete_using(
+                Ok(Some(PlaybackQueue::single(b.clone(), 1, 2))),
+                |id, mode| {
+                    assert_eq!((id, mode), (2, GainMode::Track));
+                    choice(6.)
+                },
+            );
+        }
+        w.pump_audio();
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+    let mut data = [0.; 960];
+    write_audio_callback(&mut data, &mut consumer, &clock, 2);
+    assert!(
+        data[..240]
+            .iter()
+            .all(|&x| x == 0.25 * choice(-6.).level().factor)
+    );
+    assert!(data[240..].iter().all(|&x| x == 0.3125));
+    assert_eq!(clock.played_frames(), 360);
+    w.synchronize_transition();
+    assert_eq!(w.gain.choice, choice(6.));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(PlayerEvent::TrackChanged { queue_index: 1, .. })
+    ));
+    w.handle_command(PlayerCommand::Gain(GainMode::Off));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(clock.volume(), 1.);
+    assert_eq!(clock.metrics().underruns, 0);
+}

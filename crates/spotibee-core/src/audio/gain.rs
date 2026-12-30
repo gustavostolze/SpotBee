@@ -1,3 +1,7 @@
+mod processing;
+pub use processing::GainLevel;
+pub(crate) use processing::GainStage;
+
 use crate::ReplayGain;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -127,3 +131,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod processing_tests;

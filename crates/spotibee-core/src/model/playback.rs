@@ -52,8 +52,9 @@ pub struct Occurrence {
 }
 
 /// Uma previsão é válida somente para sua origem e revisão de fila.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NextOccurrence {
+    pub gain: crate::GainChoice,
     pub session: u64,
     pub revision: u64,
     pub origin: Option<i64>,

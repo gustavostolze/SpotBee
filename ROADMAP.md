@@ -444,6 +444,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.3.1** Resolve ReplayGain por identidade com modos Desligado, Faixa e Álbum. Valida tags e dados antigos.
 
+- [x] **3.3.2** Aplica ReplayGain por trecho, limita o ganho pelo pico e suaviza trocas manuais em 10 ms.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

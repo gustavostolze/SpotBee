@@ -171,6 +171,10 @@ impl ActiveQueue {
         Ok(())
     }
 
+    pub(crate) fn gain(&self, id: i64, mode: crate::GainMode) -> crate::GainChoice {
+        crate::service::gain::lookup(self.db.conn(), id, mode)
+    }
+
     fn track_id(&self) -> Result<i64> {
         Ok(self.db.conn().query_row(
             "SELECT track_id FROM active WHERE position=?1",
