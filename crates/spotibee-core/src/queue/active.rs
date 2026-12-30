@@ -218,9 +218,7 @@ impl ActiveQueue {
                     let conn = self.db.conn();
                     let root:String=conn.query_row("SELECT r.path FROM library_roots r JOIN tracks t ON t.root_id=r.id WHERE t.id=?1",[track.id],|r|r.get(0))?;
                     if let Err(err) = std::fs::read_dir(&root) {
-                        return Err(SpotibeeError::NotFound(format!(
-                            "raiz indisponível {root} ({err})"
-                        )));
+                        return Err(SpotibeeError::Offline(format!("{root} ({err})")));
                     }
                     // Confirma no diretório pai e protege caminhos alterados por outro scan.
                     if let Some(parent) = track.path.parent()
@@ -960,5 +958,23 @@ mod tests {
             .unwrap();
         let q = ActiveQueue::prepare(db, Some("pista"), 2, 3).unwrap();
         assert_eq!(q.page(0).unwrap()[4].track.id, 5);
+    }
+
+    #[test]
+    fn cursor_vencido_nao_confirma_gravacao() {
+        let mut q = ActiveQueue::prepare(catalog(3), Some(""), 0, 1).unwrap();
+        let state = crate::PlaybackState {
+            seek_ms: 3000,
+            ..Default::default()
+        };
+        q.save(&state, Some(1)).unwrap();
+        assert!(q.next(RepeatMode::Off, true).unwrap());
+        assert!(q.save(&state, Some(1)).is_err());
+        let id = q.current().unwrap().active_id;
+        assert!(
+            q.save_before(&state, id, Some(std::time::Instant::now()))
+                .is_err()
+        );
+        assert_eq!(reopen(q).1.seek_ms, 3000);
     }
 }

@@ -2,7 +2,24 @@ use super::*;
 use crate::PlaybackState;
 
 impl ActiveQueue {
+    #[cfg(test)]
     pub fn save(&mut self, state: &PlaybackState, current: Option<i64>) -> Result<()> {
+        self.save_before(state, current, None)
+    }
+
+    pub fn save_before(
+        &mut self,
+        state: &PlaybackState,
+        current: Option<i64>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<()> {
+        let check = || {
+            if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+                return Err(SpotibeeError::Queue("prazo de gravação esgotado".into()));
+            }
+            Ok(())
+        };
+        check()?;
         let tx = self.db.conn().unchecked_transaction()?;
         if let Some(id) = current
             && !tx.query_row(
@@ -11,7 +28,9 @@ impl ActiveQueue {
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return Ok(());
+            return Err(SpotibeeError::Queue(
+                "cursor alterado antes da gravação".into(),
+            ));
         }
         if self.dirty {
             tx.execute_batch("DELETE FROM desktop_queue;
@@ -30,6 +49,7 @@ impl ActiveQueue {
         }
         tx.execute("INSERT OR REPLACE INTO desktop_session(id,current_id,seek_ms,volume,repeat_mode,seed,history)
             VALUES(1,?1,?2,?3,?4,?5,?6)",params![current,if current.is_some() {state.seek_ms} else {0},state.volume,state.repeat_mode.as_str(),self.seed,self.history])?;
+        check()?;
         tx.commit()?;
         self.dirty = false;
         self.saved_history = self.history;
@@ -79,7 +99,7 @@ impl ActiveQueue {
         let state = PlaybackState {
             current_position,
             seek_ms: if same.is_some() { seek } else { 0 },
-            volume,
+            volume: crate::model::playback::checked_volume(volume)?.min(1.),
             repeat_mode: RepeatMode::parse(&mode),
             shuffle: seed.is_some(),
         };

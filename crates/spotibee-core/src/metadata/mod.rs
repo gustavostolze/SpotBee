@@ -278,11 +278,22 @@ fn parse_rg_db(raw: Option<&str>) -> Option<f64> {
         .trim_end_matches("db")
         .trim_end_matches("DB")
         .trim();
-    cleaned.parse::<f64>().ok()
+    parse_gain_value(cleaned, false)
 }
 
 fn parse_rg_peak(raw: Option<&str>) -> Option<f64> {
-    raw?.trim().parse::<f64>().ok()
+    parse_gain_value(raw?.trim(), true)
+}
+
+fn parse_gain_value(value: &str, peak: bool) -> Option<f64> {
+    let number = value
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && (!peak || *n > 0.));
+    if number.is_none() {
+        tracing::debug!(peak, "valor ReplayGain ausente ou inválido");
+    }
+    number
 }
 
 fn split_multi_value(raw: &str) -> Vec<String> {
@@ -353,5 +364,17 @@ mod tests {
         assert_eq!(parse_rg_db(Some("+1.25db")), Some(1.25));
         assert_eq!(parse_rg_peak(Some("0.988123")), Some(0.988123));
         assert_eq!(parse_rg_db(Some("invalid")), None);
+    }
+
+    #[test]
+    fn r06_ignora_ganho_nao_finito_e_pico_invalido() {
+        for value in ["NaN", "inf", "-inf", "1e309"] {
+            assert_eq!(parse_rg_db(Some(value)), None);
+            assert_eq!(parse_rg_peak(Some(value)), None);
+        }
+        for value in ["0", "-1"] {
+            assert_eq!(parse_rg_peak(Some(value)), None);
+        }
+        assert_eq!(parse_rg_db(Some("-4.0 dB")), Some(-4.));
     }
 }

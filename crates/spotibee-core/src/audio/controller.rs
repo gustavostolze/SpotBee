@@ -1,8 +1,10 @@
+use super::mailbox::{self, Rx, Tx};
+use crate::{FailureKind, PlaybackFailure, model::playback::checked_volume};
 use std::cell::OnceCell;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
@@ -19,8 +21,8 @@ const RING_WAIT_MS: u64 = 5;
 /// Comandos aceitos pela thread de reprodução do `PlayerController`.
 enum PlayerCommand {
     RestoreDesktop(Box<(Navigation, PlaybackQueue, PlaybackState)>),
-    SaveDesktop(Option<Sender<Result<()>>>),
-    SessionError(String),
+    SaveDesktop(Option<SaveAck>),
+    SessionError(Option<Arc<()>>, String),
     LoadQueue {
         queue: PlaybackQueue,
         navigation: Option<Navigation>,
@@ -69,8 +71,13 @@ enum Edit {
     Remove(i64),
 }
 
+struct SaveAck {
+    deadline: Instant,
+    reply: Sender<Result<()>>,
+}
+
 enum QueueRequest {
-    Save(PlaybackState, Option<i64>, Option<Sender<Result<()>>>),
+    Save(Arc<()>, PlaybackState, Option<i64>, Option<SaveAck>),
     Played(i64),
     Edit(Arc<()>, Edit),
     Resolve(Step, RepeatMode, Arc<()>),
@@ -80,11 +87,10 @@ enum QueueRequest {
 
 struct Navigation {
     session: Arc<()>,
-    requests: Sender<QueueRequest>,
+    requests: Tx<QueueRequest>,
     pending: usize,
     failed: usize,
     staged: bool,
-    fail_fast: bool,
 }
 
 fn resolve_step(
@@ -140,12 +146,12 @@ impl Default for SharedUiState {
 
 /// Controlador público da engine de áudio (agnóstico de UI).
 pub struct PlayerController {
-    cmd_tx: Sender<PlayerCommand>,
-    event_rx: Receiver<PlayerEvent>,
+    cmd_tx: Tx<PlayerCommand>,
+    event_rx: Rx<PlayerEvent>,
     atomics: Arc<SharedAudioAtomics>,
     ui_state: Arc<Mutex<SharedUiState>>,
     worker: Option<JoinHandle<()>>,
-    reader: OnceCell<Sender<ReaderJob>>,
+    reader: OnceCell<SyncSender<ReaderJob>>,
 }
 
 impl PlayerController {
@@ -161,8 +167,9 @@ impl PlayerController {
         initial_volume: f32,
         on_processed: impl Fn() + Send + 'static,
     ) -> Result<Self> {
-        let (cmd_tx, cmd_rx) = mpsc::channel();
-        let (event_tx, event_rx) = mpsc::channel();
+        let initial_volume = checked_volume(initial_volume)?;
+        let (cmd_tx, cmd_rx) = mailbox::channel();
+        let (event_tx, event_rx) = cmd_tx.related();
         let atomics = Arc::new(SharedAudioAtomics::new(initial_volume));
         let ui_state = Arc::new(Mutex::new(SharedUiState::default()));
 
@@ -210,7 +217,7 @@ impl PlayerController {
     // A troca de fila fecha o canal da sessão anterior.
     fn read_queue(&self, job: ReaderJob) -> Result<()> {
         if self.reader.get().is_none() {
-            let (tx, rx) = mpsc::channel::<ReaderJob>();
+            let (tx, rx) = mpsc::sync_channel::<ReaderJob>(4);
             thread::Builder::new()
                 .name("spotibee-queue".into())
                 .spawn(move || {
@@ -223,8 +230,8 @@ impl PlayerController {
         self.reader
             .get()
             .ok_or_else(|| SpotibeeError::Queue("leitor indisponível".into()))?
-            .send(job)
-            .map_err(|_| SpotibeeError::Queue("leitor encerrado".into()))
+            .try_send(job)
+            .map_err(|_| SpotibeeError::Busy)
     }
 
     pub fn load_session_queue(&self, queue: &crate::SessionQueue) -> Result<()> {
@@ -263,7 +270,7 @@ impl PlayerController {
     ) -> Result<()> {
         let mut queue = PlaybackQueue::paged(track.clone(), index, total, Box::new(fetch))?;
         let initial = queue.current_only(track);
-        let (requests, input) = mpsc::channel();
+        let (requests, input) = self.cmd_tx.related();
         let session = Arc::new(());
         let output = self.cmd_tx.clone();
         self.read_queue(Box::new(move || {
@@ -304,7 +311,6 @@ impl PlayerController {
                 pending: 0,
                 failed: 0,
                 staged: false,
-                fail_fast: session_seek.is_some(),
             }),
             initial_seek_ms: session_seek.unwrap_or_default(),
         })
@@ -393,7 +399,7 @@ impl PlayerController {
         total: usize,
         staged: bool,
     ) -> Result<()> {
-        let (requests, input) = mpsc::channel();
+        let (requests, input) = self.cmd_tx.related();
         let output = self.cmd_tx.clone();
         let shuffle = self.snapshot().shuffle;
         let expected = track.id;
@@ -425,7 +431,6 @@ impl PlayerController {
                 pending: 0,
                 failed: 0,
                 staged,
-                fail_fast: false,
             }),
             initial_seek_ms: 0,
         })
@@ -433,20 +438,21 @@ impl PlayerController {
 
     fn serve_catalog(
         mut source: Result<ActiveQueue>,
-        input: Receiver<QueueRequest>,
-        output: Sender<PlayerCommand>,
+        input: Rx<QueueRequest>,
+        output: Tx<PlayerCommand>,
     ) {
         for request in input {
             let reply = match request {
-                QueueRequest::Save(state, id, ack) => {
+                QueueRequest::Save(session, state, id, ack) => {
                     let result = source
                         .as_mut()
                         .map_err(|e| SpotibeeError::Queue(e.to_string()))
-                        .and_then(|q| q.save(&state, id));
+                        .and_then(|q| q.save_before(&state, id, ack.as_ref().map(|a| a.deadline)));
                     if let Some(ack) = ack {
-                        let _ = ack.send(result);
+                        let _ = ack.reply.send(result);
                     } else if let Err(err) = result {
-                        let _ = output.send(PlayerCommand::SessionError(err.to_string()));
+                        let _ = output
+                            .send(PlayerCommand::SessionError(Some(session), err.to_string()));
                     }
                     continue;
                 }
@@ -520,26 +526,25 @@ impl PlayerController {
                 Ok(Some(saved)) => saved,
                 Ok(None) => return,
                 Err(e) => {
-                    let _ = output.send(PlayerCommand::SessionError(e.to_string()));
+                    let _ = output.send(PlayerCommand::SessionError(None, e.to_string()));
                     return;
                 }
             };
             let mut queue = match q.candidate() {
                 Ok(queue) => queue,
                 Err(e) => {
-                    let _ = output.send(PlayerCommand::SessionError(e.to_string()));
+                    let _ = output.send(PlayerCommand::SessionError(None, e.to_string()));
                     return;
                 }
             };
             queue.set_repeat_mode(state.repeat_mode);
-            let (requests, input) = mpsc::channel();
+            let (requests, input) = output.related();
             let nav = Navigation {
                 session: Arc::new(()),
                 requests,
                 pending: 0,
                 failed: 0,
                 staged: false,
-                fail_fast: false,
             };
             if output
                 .send(PlayerCommand::RestoreDesktop(Box::new((nav, queue, state))))
@@ -556,9 +561,13 @@ impl PlayerController {
 
     pub fn flush_desktop(&self) -> Result<()> {
         let (tx, rx) = mpsc::channel();
-        self.send(PlayerCommand::SaveDesktop(Some(tx)))?;
-        rx.recv()
-            .map_err(|_| SpotibeeError::Queue("Gravação da sessão interrompida".into()))?
+        let deadline = Instant::now() + Duration::from_secs(2);
+        self.send(PlayerCommand::SaveDesktop(Some(SaveAck {
+            deadline,
+            reply: tx,
+        })))?;
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| SpotibeeError::Queue("Gravação da sessão sem confirmação".into()))?
     }
 
     pub fn set_shuffle(&self, enabled: bool) -> Result<()> {
@@ -613,8 +622,7 @@ impl PlayerController {
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {
-        self.atomics.set_volume(volume);
-        self.send(PlayerCommand::SetVolume(volume))
+        self.send(PlayerCommand::SetVolume(checked_volume(volume)?))
     }
 
     pub fn next(&self) -> Result<()> {
@@ -679,24 +687,35 @@ impl PlayerController {
     }
 
     fn send(&self, cmd: PlayerCommand) -> Result<()> {
-        self.cmd_tx.send(cmd).map_err(|_| {
-            SpotibeeError::Audio("thread da engine de áudio não está ativa".to_string())
-        })
+        if self.cmd_tx.saturated() && !matches!(cmd, PlayerCommand::Stop | PlayerCommand::Shutdown)
+        {
+            return Err(SpotibeeError::Busy);
+        }
+        self.cmd_tx.send(cmd)
     }
 }
 
 impl Drop for PlayerController {
     fn drop(&mut self) {
+        self.atomics.cancel();
         let _ = self.cmd_tx.send(PlayerCommand::Shutdown);
         if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                warn!("prazo de encerramento da engine excedido");
+            }
         }
     }
 }
 
 struct AudioWorker {
-    cmd_rx: Receiver<PlayerCommand>,
-    event_tx: Sender<PlayerEvent>,
+    cmd_rx: Rx<PlayerCommand>,
+    event_tx: Tx<PlayerEvent>,
     atomics: Arc<SharedAudioAtomics>,
     ui_state: Arc<Mutex<SharedUiState>>,
 
@@ -714,14 +733,15 @@ struct AudioWorker {
     decoder_eof: bool,
     seeked_to_end: bool,
     restored_seek: Option<u64>,
+    session_id: u64,
     confirmed: bool,
     running: bool,
 }
 
 impl AudioWorker {
     fn new(
-        cmd_rx: Receiver<PlayerCommand>,
-        event_tx: Sender<PlayerEvent>,
+        cmd_rx: Rx<PlayerCommand>,
+        event_tx: Tx<PlayerEvent>,
         atomics: Arc<SharedAudioAtomics>,
         ui_state: Arc<Mutex<SharedUiState>>,
     ) -> Self {
@@ -742,6 +762,7 @@ impl AudioWorker {
             decoder_eof: false,
             seeked_to_end: false,
             restored_seek: None,
+            session_id: 0,
             confirmed: false,
             running: true,
         }
@@ -749,43 +770,97 @@ impl AudioWorker {
 
     fn run(&mut self, on_processed: impl Fn()) {
         while self.running {
-            // Processa todos os comandos enfileirados sem bloquear quando estiver tocando.
-            if self.status == PlaybackStatus::Playing && self.decoder.is_some() {
-                while let Ok(cmd) = self.cmd_rx.try_recv() {
-                    self.handle_command(cmd);
+            if self.atomics.cancelled() {
+                self.stop_playback(false);
+                return;
+            }
+            let playing = self.status == PlaybackStatus::Playing && self.decoder.is_some();
+            let mut pending = if playing {
+                self.cmd_rx.try_recv().ok()
+            } else {
+                let Ok(first) = self.cmd_rx.recv() else {
+                    return;
+                };
+                Some(first)
+            };
+            for _ in 1..8 {
+                let Ok(cmd) = self.cmd_rx.try_recv() else {
+                    break;
+                };
+                if !matches!(
+                    (&pending, &cmd),
+                    (
+                        Some(PlayerCommand::SetVolume(_)),
+                        PlayerCommand::SetVolume(_)
+                    ) | (Some(PlayerCommand::SeekMs(_)), PlayerCommand::SeekMs(_))
+                ) && let Some(prev) = pending.take()
+                {
+                    self.handle_command(prev);
                     on_processed();
                     if !self.running {
                         return;
                     }
                 }
+                pending = Some(cmd);
+            }
+            if let Some(cmd) = pending {
+                self.handle_command(cmd);
+                on_processed();
+            }
+            if self.running && self.status == PlaybackStatus::Playing && self.decoder.is_some() {
                 self.pump_audio();
-            } else {
-                match self.cmd_rx.recv() {
-                    Ok(cmd) => {
-                        self.handle_command(cmd);
-                        on_processed();
-                    }
-                    Err(_) => return,
-                }
             }
         }
     }
 
+    fn failure(
+        &self,
+        kind: FailureKind,
+        message: impl Into<String>,
+        recoverable: bool,
+    ) -> PlayerEvent {
+        PlayerEvent::Error(PlaybackFailure {
+            kind,
+            message: message.into(),
+            recoverable,
+            session: self.session_id,
+            queue_index: self.queue.current_index(),
+            occurrence_id: self.queue.active_id.or(self.queue.occurrence_id),
+        })
+    }
+
+    fn report(&self, kind: FailureKind, message: impl Into<String>, recoverable: bool) {
+        let _ = self.event_tx.send(self.failure(kind, message, recoverable));
+    }
+
     fn handle_command(&mut self, cmd: PlayerCommand) {
+        if self.atomics.cancelled() && !matches!(cmd, PlayerCommand::Shutdown) {
+            self.running = false;
+            return;
+        }
         match cmd {
-            PlayerCommand::SessionError(message) => {
-                let _ = self.event_tx.send(PlayerEvent::Error(message));
+            PlayerCommand::SessionError(session, message) => {
+                let current = match session {
+                    Some(id) => self
+                        .navigation
+                        .as_ref()
+                        .is_some_and(|nav| Arc::ptr_eq(&nav.session, &id)),
+                    None => self.session_id == 0,
+                };
+                if current {
+                    self.report(FailureKind::Session, message, false);
+                }
             }
             PlayerCommand::RestoreDesktop(saved) => {
-                if self.navigation.is_none() && self.queue.current().is_none() {
+                if self.session_id == 0
+                    && self.navigation.is_none()
+                    && self.queue.current().is_none()
+                {
                     let (nav, queue, state) = *saved;
-                    let seek = state.seek_ms.min(
-                        queue
-                            .current()
-                            .map_or(0, |t| t.duration_ms.saturating_sub(1)),
-                    );
+                    let seek = state.seek_ms;
                     self.navigation = Some(nav);
                     self.queue = queue;
+                    self.session_id = self.session_id.wrapping_add(1);
                     self.confirmed = true;
                     self.atomics.set_volume(state.volume);
                     self.atomics.set_paused(true);
@@ -816,15 +891,13 @@ impl AudioWorker {
                     };
                     if nav
                         .requests
-                        .send(QueueRequest::Save(state, id, ack))
+                        .send(QueueRequest::Save(nav.session.clone(), state, id, ack))
                         .is_err()
                     {
-                        let _ = self
-                            .event_tx
-                            .send(PlayerEvent::Error("Leitor da sessão encerrado".into()));
+                        self.report(FailureKind::Session, "Leitor da sessão encerrado", false);
                     }
                 } else if let Some(tx) = ack {
-                    let _ = tx.send(Ok(()));
+                    let _ = tx.reply.send(Ok(()));
                 }
             }
             PlayerCommand::LoadQueue {
@@ -833,6 +906,7 @@ impl AudioWorker {
                 initial_seek_ms,
             } => {
                 queue.set_repeat_mode(self.queue.repeat_mode());
+                self.session_id = self.session_id.wrapping_add(1);
                 self.confirmed = false;
                 self.restored_seek = None;
                 self.navigation = navigation;
@@ -871,9 +945,11 @@ impl AudioWorker {
                         nav.failed = 0;
                         self.stop_playback(true)
                     }
-                    Err(err @ (SpotibeeError::NotFound(_) | SpotibeeError::Io(_))) => {
-                        self.skip_failed(err)
-                    }
+                    Err(
+                        err @ (SpotibeeError::NotFound(_)
+                        | SpotibeeError::Offline(_)
+                        | SpotibeeError::Io(_)),
+                    ) => self.skip_failed(err),
                     Err(err) => self.change_track(Err(err)),
                 }
             }
@@ -883,9 +959,11 @@ impl AudioWorker {
                         .requests
                         .send(QueueRequest::Edit(nav.session.clone(), edit));
                 } else {
-                    let _ = self.event_tx.send(PlayerEvent::Error(
-                        "Inicie uma fila para adicionar faixas.".into(),
-                    ));
+                    self.report(
+                        FailureKind::Queue,
+                        "Inicie uma fila para adicionar faixas.",
+                        false,
+                    );
                 }
             }
             PlayerCommand::Edited(session, result) => {
@@ -914,7 +992,7 @@ impl AudioWorker {
                             let _ = self.event_tx.send(PlayerEvent::QueueChanged);
                         }
                         Err(e) => {
-                            let _ = self.event_tx.send(PlayerEvent::Error(e.to_string()));
+                            self.report(FailureKind::Queue, e.to_string(), false);
                         }
                     }
                 }
@@ -934,7 +1012,7 @@ impl AudioWorker {
                 {
                     let _ = self.event_tx.send(match result {
                         Ok(items) => PlayerEvent::QueuePage { offset, items },
-                        Err(err) => PlayerEvent::Error(err.to_string()),
+                        Err(err) => self.failure(FailureKind::Queue, err.to_string(), false),
                     });
                 }
             }
@@ -967,6 +1045,7 @@ impl AudioWorker {
                 _ => {}
             },
             PlayerCommand::Stop => {
+                self.session_id = self.session_id.wrapping_add(1);
                 // Descarte respostas em trânsito sem perder a fonte paginada ao retomar.
                 if let Some(nav) = &mut self.navigation
                     && nav.pending > 0
@@ -983,7 +1062,20 @@ impl AudioWorker {
                 self.stop_playback(false);
             }
             PlayerCommand::SeekMs(target_ms) => {
-                self.perform_seek(target_ms);
+                if self.navigation.as_ref().is_some_and(|n| n.pending > 0) {
+                    self.restored_seek = Some(target_ms);
+                } else {
+                    self.perform_seek(target_ms);
+                }
+            }
+            PlayerCommand::SeekRelativeMs(delta)
+                if self.navigation.as_ref().is_some_and(|n| n.pending > 0) =>
+            {
+                self.restored_seek = Some(
+                    self.restored_seek
+                        .unwrap_or_default()
+                        .saturating_add_signed(delta),
+                );
             }
             PlayerCommand::SeekRelativeMs(delta) if self.restored_seek.is_some() => {
                 self.restore_seek(self.current_position_ms().saturating_add_signed(delta));
@@ -1063,23 +1155,39 @@ impl AudioWorker {
             Ok(true) => self.open_current_track(0),
             Ok(false) => self.stop_playback(true),
             Err(err) => {
-                let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+                self.report(FailureKind::Queue, err.to_string(), false);
                 self.stop_playback(false);
             }
         }
     }
 
     fn skip_failed(&mut self, err: SpotibeeError) {
-        let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
-        if let Some(nav) = &mut self.navigation {
-            nav.failed += 1;
-            if !nav.fail_fast && nav.failed < self.queue.len() {
-                self.navigate(Step::Next(true));
-                return;
+        let kind = match &err {
+            SpotibeeError::Offline(_) => FailureKind::Offline,
+            SpotibeeError::NotFound(_) => FailureKind::Missing,
+            SpotibeeError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                FailureKind::Missing
             }
-            nav.failed = 0;
-        }
+            SpotibeeError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                FailureKind::Permission
+            }
+            _ => FailureKind::Decode,
+        };
+        let advance = self.navigation.as_mut().is_some_and(|nav| {
+            nav.failed += 1;
+            self.confirmed
+                && nav.failed < self.queue.len()
+                && (self.queue.repeat_mode() == RepeatMode::All
+                    || self
+                        .queue
+                        .current_index()
+                        .is_some_and(|i| i + 1 < self.queue.len()))
+        });
+        self.report(kind, err.to_string(), advance);
         self.stop_playback(false);
+        if advance {
+            self.navigate(Step::Next(true));
+        }
     }
 
     fn open_current_track(&mut self, initial_seek_ms: u64) {
@@ -1105,7 +1213,7 @@ impl AudioWorker {
                 Ok(out) => self.output = Some(out),
                 Err(err) => {
                     warn!(error = %err, "falha ao inicializar saída cpal");
-                    let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+                    self.report(FailureKind::Output, err.to_string(), false);
                     self.stop_playback(false);
                     return;
                 }
@@ -1122,14 +1230,21 @@ impl AudioWorker {
             Err(err) => return self.change_track(Err(err)),
         };
 
-        self.flush_ring_buffer();
+        if !self.flush_ring_buffer() {
+            self.output = None;
+            self.pending_seek(initial_seek_ms, "limpeza da saída sem confirmação");
+            return;
+        }
         self.raw_buf.clear();
         self.pcm_buf.clear();
         self.pcm_offset = 0;
         self.decoder_eof = false;
 
         let actual_ms = if initial_seek_ms > 0 {
-            decoder.seek_ms(initial_seek_ms).unwrap_or(0)
+            match decoder.seek_ms(initial_seek_ms) {
+                Ok(actual) => actual,
+                Err(err) => return self.pending_seek(initial_seek_ms, &err.to_string()),
+            }
         } else {
             0
         };
@@ -1141,9 +1256,6 @@ impl AudioWorker {
         self.atomics.set_paused(false);
 
         self.seeked_to_end = false;
-        if let Some(nav) = &mut self.navigation {
-            nav.failed = 0;
-        }
         self.confirmed = true;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
@@ -1173,14 +1285,31 @@ impl AudioWorker {
     }
 
     fn restore_seek(&mut self, ms: u64) {
-        let ms = ms.min(
-            self.queue
-                .current()
-                .map_or(0, |t| t.duration_ms.saturating_sub(1)),
-        );
+        let ms = self
+            .queue
+            .current()
+            .filter(|t| t.duration_ms > 0)
+            .map_or(ms, |t| ms.min(t.duration_ms - 1));
         self.restored_seek = Some(ms);
         self.atomics
             .set_played_frames(ms.saturating_mul(44100).div_ceil(1000));
+    }
+
+    fn pending_seek(&mut self, position: u64, reason: &str) {
+        self.atomics.set_paused(true);
+        self.decoder = None;
+        self.output = None;
+        self.atomics.clear_flush();
+        self.converter = None;
+        self.pcm_buf.clear();
+        self.pcm_offset = 0;
+        self.restore_seek(position);
+        self.set_status(PlaybackStatus::Paused);
+        self.report(
+            FailureKind::Seek,
+            format!("{reason}. Play tenta novamente. Salte para zero para reiniciar."),
+            true,
+        );
     }
 
     fn perform_seek(&mut self, target_ms: u64) {
@@ -1188,6 +1317,7 @@ impl AudioWorker {
             self.restore_seek(target_ms);
             return;
         }
+        let confirmed = self.current_position_ms();
         let Some(decoder) = self.decoder.as_mut() else {
             return;
         };
@@ -1201,7 +1331,9 @@ impl AudioWorker {
             Ok(actual_ms) => {
                 let duration = decoder.spec().duration_ms;
                 self.seeked_to_end = duration > 0 && target_ms >= duration - 1;
-                self.flush_ring_buffer();
+                if !self.flush_ring_buffer() {
+                    return self.pending_seek(confirmed, "limpeza da saída sem confirmação");
+                }
                 if let Some(conv) = self.converter.as_mut() {
                     conv.reset();
                 }
@@ -1219,7 +1351,7 @@ impl AudioWorker {
             }
             Err(err) => {
                 warn!(target_ms, error = %err, "seek falhou");
-                let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
+                self.pending_seek(confirmed, &err.to_string());
             }
         }
     }
@@ -1260,6 +1392,7 @@ impl AudioWorker {
         };
         self.raw_buf.clear();
         match decoder.decode_next(&mut self.raw_buf) {
+            Ok(DecodeOutcome::Pending) => {}
             Ok(DecodeOutcome::Samples) => {
                 let spec = decoder.spec();
                 if let Some(converter) = self.converter.as_mut() {
@@ -1276,6 +1409,9 @@ impl AudioWorker {
                 }
             }
             Ok(DecodeOutcome::Eof) => {
+                if let Some(nav) = &mut self.navigation {
+                    nav.failed = 0;
+                }
                 if let Some(converter) = self.converter.as_mut() {
                     converter.finish(&mut self.pcm_buf);
                 }
@@ -1284,9 +1420,7 @@ impl AudioWorker {
             }
             Err(err) => {
                 warn!(error = %err, "erro durante decodificação contínua");
-                let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
-                self.atomics.drain();
-                self.decoder_eof = true;
+                self.skip_failed(err);
             }
         }
     }
@@ -1325,26 +1459,29 @@ impl AudioWorker {
         0
     }
 
-    fn flush_ring_buffer(&self) {
+    fn flush_ring_buffer(&self) -> bool {
         if self.output.is_none() {
-            return;
+            return true;
         }
         self.atomics.request_flush();
         // Aguarda brevemente o callback real-time drenar o buffer (evita sobras de áudio antigo).
         for _ in 0..20 {
+            if self.atomics.cancelled() {
+                return false;
+            }
             if !self.atomics.is_flushing() {
                 break;
             }
             thread::sleep(Duration::from_millis(2));
         }
-        self.atomics.clear_flush();
+        !self.atomics.is_flushing()
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
-        self.flush_ring_buffer();
         self.atomics.set_paused(true);
-        self.atomics.set_played_frames(0);
         self.output = None;
+        self.atomics.set_played_frames(0);
+        self.atomics.clear_flush();
         self.decoder = None;
         self.converter = None;
         self.raw_buf.clear();
@@ -1496,8 +1633,8 @@ mod tests {
         crate::audio::decoder::tests::write_wav(wav.path(), 48_000, 12.);
         let atomics = Arc::new(SharedAudioAtomics::new(0.));
         let mut worker = AudioWorker::new(
-            mpsc::channel().1,
-            mpsc::channel().0,
+            mailbox::channel().1,
+            mailbox::channel().0,
             atomics.clone(),
             Arc::default(),
         );
@@ -1531,22 +1668,22 @@ mod tests {
     #[test]
     fn falhas_esgotam_candidatas_mesmo_em_repeticao() {
         let mut worker = AudioWorker::new(
-            mpsc::channel().1,
-            mpsc::channel().0,
+            mailbox::channel().1,
+            mailbox::channel().0,
             Arc::new(SharedAudioAtomics::new(0.)),
             Arc::default(),
         );
-        let (requests, rx) = mpsc::channel();
+        let (requests, rx) = mailbox::channel();
         worker.navigation = Some(Navigation {
             requests,
             session: Arc::new(()),
             pending: 0,
             failed: 0,
             staged: false,
-            fail_fast: false,
         });
         worker.queue = PlaybackQueue::single(track(1, "a"), 0, 2);
         worker.queue.set_repeat_mode(RepeatMode::All);
+        worker.confirmed = true;
         worker.skip_failed(SpotibeeError::NotFound("a".into()));
         let QueueRequest::Resolve(Step::Next(true), _, session) = rx.try_recv().unwrap() else {
             panic!()
@@ -1580,5 +1717,181 @@ mod tests {
             controller.try_recv_event(),
             Err(SpotibeeError::Audio(_))
         ));
+    }
+
+    #[test]
+    fn r06_volume_invalido_preserva_estado() {
+        let p = PlayerController::new(0.4).unwrap();
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(PlayerController::new(v).is_err());
+            assert!(p.set_volume(v).is_err());
+            assert_eq!(p.snapshot().volume, 0.4);
+        }
+        assert_eq!(PlayerController::new(5.).unwrap().snapshot().volume, 2.);
+        assert_eq!(PlayerController::new(-1.).unwrap().snapshot().volume, 0.);
+    }
+
+    #[test]
+    fn mil_comandos_com_consumidor_lento_preservam_acoes() {
+        let (ack, processed) = mpsc::channel();
+        let player = PlayerController::with_command_listener(0., move || {
+            thread::sleep(Duration::from_micros(50));
+            let _ = ack.send(Instant::now());
+        })
+        .unwrap();
+        let mut sent = Vec::new();
+        let mut busy = 0;
+        for i in 0..1000 {
+            loop {
+                let start = Instant::now();
+                let result = match i {
+                    400 | 401 => player.next(),
+                    998 => player.set_volume(0.7),
+                    999 => player.stop(),
+                    _ => match i % 5 {
+                        0 => player.set_volume(i as f32 / 1000.),
+                        1 => player.seek_relative_ms(1),
+                        2 => player.request_queue_page(i),
+                        3 => player.pause(),
+                        _ => player.set_repeat_mode(RepeatMode::Off),
+                    },
+                };
+                if matches!(result, Err(SpotibeeError::Busy)) {
+                    busy += 1;
+                    thread::sleep(Duration::from_micros(60));
+                    continue;
+                }
+                result.unwrap();
+                sent.push(start);
+                break;
+            }
+        }
+        let mut latency: Vec<_> = sent
+            .iter()
+            .map(|t| {
+                processed
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .duration_since(*t)
+            })
+            .collect();
+        latency.sort();
+        eprintln!(
+            "elapsed p95 {:?}, máximo {:?}, tentativas sob pressão {busy}",
+            latency[949], latency[999]
+        );
+        assert_eq!(player.snapshot().volume, 0.7);
+        assert_eq!(player.snapshot().status, PlaybackStatus::Stopped);
+        let mut ends = 0;
+        while let Some(ev) = player.try_recv_event().unwrap() {
+            if ev == PlayerEvent::PlaybackEnded {
+                ends += 1;
+            }
+        }
+        assert_eq!(ends, 2);
+    }
+
+    #[test]
+    fn navegacao_e_paginas_seguem_ordem_mesmo_com_dois_avancos() {
+        let mut worker = AudioWorker::new(
+            mailbox::channel().1,
+            mailbox::channel().0,
+            Arc::new(SharedAudioAtomics::new(0.)),
+            Arc::default(),
+        );
+        let (requests, mut rx) = mailbox::channel();
+        worker.navigation = Some(Navigation {
+            requests,
+            session: Arc::new(()),
+            pending: 0,
+            failed: 0,
+            staged: false,
+        });
+        worker.queue = PlaybackQueue::single(track(1, "a"), 0, 3);
+        worker.handle_command(PlayerCommand::Next);
+        worker.handle_command(PlayerCommand::Page(128));
+        worker.handle_command(PlayerCommand::Next);
+        worker.handle_command(PlayerCommand::Stop);
+        assert!(matches!(
+            rx.next(),
+            Some(QueueRequest::Resolve(Step::Next(true), _, _))
+        ));
+        assert!(matches!(rx.next(), Some(QueueRequest::Page(_, 128))));
+        assert!(matches!(
+            rx.next(),
+            Some(QueueRequest::Resolve(Step::Next(true), _, _))
+        ));
+        assert!(matches!(rx.next(), Some(QueueRequest::Restore(0, _))));
+    }
+
+    #[test]
+    fn comandos_nao_esgotam_anel_e_limpeza_sem_resposta_pausa() {
+        let tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        crate::audio::decoder::tests::write_wav(tmp.path(), 48000, 3.);
+        let clock = Arc::new(SharedAudioAtomics::new(0.5));
+        let (commands, input) = mailbox::channel();
+        let (events, rx) = mailbox::channel();
+        let mut worker = AudioWorker::new(input, events, clock.clone(), Arc::default());
+        let (device, mut consumer) = AudioOutput::simulated();
+        worker.output = Some(device);
+        worker.decoder = Some(AudioDecoder::open(tmp.path(), 0).unwrap());
+        worker.converter = Some(PcmConverter::new(48000, 48000, 2, 2).unwrap());
+        worker.queue = PlaybackQueue::single(track(1, "a"), 0, 1);
+        worker.status = PlaybackStatus::Playing;
+        worker.pump_audio();
+        for _ in 0..120 {
+            commands
+                .send(PlayerCommand::SetRepeatMode(RepeatMode::Off))
+                .unwrap();
+        }
+        commands.send(PlayerCommand::SeekMs(1000)).unwrap();
+        commands.send(PlayerCommand::Shutdown).unwrap();
+        let consumer = std::cell::RefCell::new(&mut consumer);
+        worker.run(|| {
+            super::super::output::write_audio_callback(
+                &mut [0f32; 128],
+                &mut consumer.borrow_mut(),
+                &clock,
+                2,
+            );
+        });
+        assert_eq!(clock.metrics().media_frames, 120 * 64);
+        assert_eq!(clock.metrics().underruns, 0);
+        assert!(
+            rx.try_recv()
+                .is_ok_and(|e| e == PlayerEvent::StateChanged(PlaybackStatus::Paused))
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(PlayerEvent::Error(PlaybackFailure {
+                kind: FailureKind::Seek,
+                recoverable: true,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn posicao_de_retomada_pendente_nao_inicia_do_zero() {
+        let (events, rx) = mailbox::channel();
+        let mut worker = AudioWorker::new(
+            mailbox::channel().1,
+            events,
+            Arc::new(SharedAudioAtomics::new(0.)),
+            Arc::default(),
+        );
+        let mut t = track(5, "A");
+        t.duration_ms = 180000;
+        worker.queue = PlaybackQueue::single(t, 0, 1);
+        worker.pending_seek(135000, "salto impossível");
+        assert_eq!(worker.current_position_ms(), 135000);
+        assert_eq!(worker.status, PlaybackStatus::Paused);
+        assert!(!worker.confirmed);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(PlayerEvent::StateChanged(PlaybackStatus::Paused))
+        ));
+        worker.handle_command(PlayerCommand::SeekMs(0));
+        assert_eq!(worker.restored_seek, Some(0));
     }
 }

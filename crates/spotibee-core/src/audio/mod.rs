@@ -1,5 +1,6 @@
 pub mod controller;
 pub mod decoder;
+mod mailbox;
 pub mod output;
 pub mod resampler;
 

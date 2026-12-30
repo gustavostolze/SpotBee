@@ -23,7 +23,7 @@ pub fn run(
     let state = queue.state();
     let volume = volume_pct
         .map(|v| f32::from(v.min(150)) / 100.)
-        .unwrap_or(state.volume);
+        .unwrap_or(state.volume.min(1.5));
     let controller = PlayerController::new(volume)?;
     controller.set_repeat_mode(state.repeat_mode)?;
     controller.load_session_queue(&queue)?;

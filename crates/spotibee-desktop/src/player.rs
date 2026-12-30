@@ -116,7 +116,8 @@ impl Player {
                     self.queue.pending = false;
                 }
                 Ok(Some(PlayerEvent::Error(message))) => {
-                    self.error = Some(message);
+                    self.error = Some(message.message);
+                    self.queue.pending = false;
                 }
                 Ok(None) => break,
                 Err(err) => {

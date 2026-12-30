@@ -24,6 +24,7 @@ pub struct OutputMetrics {
 pub struct SharedAudioAtomics {
     volume_bits: AtomicU32,
     paused: AtomicBool,
+    cancelled: AtomicBool,
     flushing: AtomicBool,
     callbacks: AtomicU64,
     media_frames: AtomicU64,
@@ -40,6 +41,7 @@ impl SharedAudioAtomics {
         Self {
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 2.0).to_bits()),
             paused: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
             flushing: AtomicBool::new(false),
             callbacks: AtomicU64::new(0),
             media_frames: AtomicU64::new(0),
@@ -50,6 +52,14 @@ impl SharedAudioAtomics {
             started: AtomicBool::new(false),
             played_frames: AtomicU64::new(0),
         }
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
     }
 
     pub fn metrics(&self) -> OutputMetrics {
@@ -78,7 +88,9 @@ impl SharedAudioAtomics {
     #[inline]
     pub fn set_volume(&self, volume: f32) {
         let clamped = volume.clamp(0.0, 2.0);
-        self.volume_bits.store(clamped.to_bits(), Ordering::Relaxed);
+        if volume.is_finite() {
+            self.volume_bits.store(clamped.to_bits(), Ordering::Relaxed);
+        }
     }
 
     #[inline]
@@ -126,7 +138,7 @@ impl SharedAudioAtomics {
 
 /// Saída de áudio ativa baseada em `cpal` alimentada por um ring buffer lock-free `rtrb`.
 pub struct AudioOutput {
-    _stream: Stream,
+    _stream: Option<Stream>,
     pub producer: Producer<f32>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -134,6 +146,22 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
+    #[cfg(test)]
+    pub(super) fn simulated() -> (Self, Consumer<f32>) {
+        let capacity = 48000;
+        let (producer, rx) = RingBuffer::new(capacity);
+        (
+            Self {
+                _stream: None,
+                producer,
+                sample_rate: 48000,
+                channels: 2,
+                capacity,
+            },
+            rx,
+        )
+    }
+
     /// Abre o dispositivo padrão do SO e inicia o stream de saída.
     pub fn open(preferred_sample_rate: u32, atomics: Arc<SharedAudioAtomics>) -> Result<Self> {
         let host = cpal::default_host();
@@ -173,7 +201,7 @@ impl AudioOutput {
         );
 
         Ok(Self {
-            _stream: stream,
+            _stream: Some(stream),
             producer,
             sample_rate,
             channels,
@@ -256,7 +284,7 @@ where
 
 /// Callback real-time de áudio: ZERO alocações, ZERO locks, ZERO I/O.
 #[inline]
-fn write_audio_callback<T>(
+pub(super) fn write_audio_callback<T>(
     output: &mut [T],
     consumer: &mut Consumer<f32>,
     atomics: &SharedAudioAtomics,
@@ -279,7 +307,7 @@ fn write_audio_callback<T>(
         return;
     }
 
-    if atomics.is_paused() {
+    if atomics.is_paused() || atomics.cancelled() {
         output.fill(silence);
         return;
     }

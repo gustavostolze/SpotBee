@@ -428,6 +428,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [x] **3.1.2** Conversão polifásica, matriz por posição e entrega da cauda completa. R04 e R05 corrigidos. Formatação, Clippy e 150 testes aprovados.
 
+- [x] **3.1.3** Validação de volume, filas limitadas, falhas tipadas e prazos. R06 corrigido. Formatação, Clippy, 159 testes e seis formatos sintéticos na CLI passaram.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

@@ -26,6 +26,12 @@ pub enum SpotibeeError {
     #[error("erro na engine de áudio: {0}")]
     Audio(String),
 
+    #[error("raiz indisponível: {0}")]
+    Offline(String),
+
+    #[error("fila ocupada, tente novamente")]
+    Busy,
+
     #[error("recurso não encontrado: {0}")]
     NotFound(String),
 

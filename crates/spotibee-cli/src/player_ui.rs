@@ -45,7 +45,7 @@ pub fn run_player_loop(
 
     if is_tty {
         println!(
-            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [n/p] Faixa  [r] Repeat  [q] Sair\r"
+            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [q] Sair\r"
         );
     }
 
@@ -76,7 +76,13 @@ pub fn run_player_loop(
                     exit_requested = true;
                 }
                 PlayerEvent::Error(msg) => {
-                    fatal_error = Some(msg);
+                    if msg.recoverable
+                        && (is_tty || (started && msg.kind != spotibee_core::FailureKind::Seek))
+                    {
+                        eprintln!("{}", msg.message);
+                        continue;
+                    }
+                    fatal_error = Some(msg.message);
                     exit_requested = true;
                 }
                 PlayerEvent::QueueChanged
@@ -112,6 +118,9 @@ pub fn run_player_loop(
                     }
                     KeyCode::Char(' ') => {
                         controller.toggle_pause()?;
+                    }
+                    KeyCode::Char('0') => {
+                        controller.seek_ms(0)?;
                     }
                     KeyCode::Right => {
                         controller.seek_relative_ms(SEEK_STEP_MS)?;

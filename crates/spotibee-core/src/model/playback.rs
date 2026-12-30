@@ -73,6 +73,37 @@ impl Default for PlaybackState {
     }
 }
 
+pub(crate) fn checked_volume(volume: f32) -> crate::Result<f32> {
+    if !volume.is_finite() {
+        return Err(crate::SpotibeeError::InvalidInput(
+            "volume precisa ser finito".into(),
+        ));
+    }
+    Ok(volume.clamp(0., 2.))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    Missing,
+    Permission,
+    Offline,
+    Decode,
+    Seek,
+    Output,
+    Session,
+    Queue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackFailure {
+    pub kind: FailureKind,
+    pub session: u64,
+    pub occurrence_id: Option<i64>,
+    pub queue_index: Option<usize>,
+    pub recoverable: bool,
+    pub message: String,
+}
+
 /// Estado instantâneo de reprodução da engine de áudio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackStatus {
@@ -111,7 +142,7 @@ pub enum PlayerEvent {
         items: Vec<Occurrence>,
     },
     PlaybackEnded,
-    Error(String),
+    Error(PlaybackFailure),
 }
 
 /// Referência da sessão anterior à v11, sem prova de identidade.

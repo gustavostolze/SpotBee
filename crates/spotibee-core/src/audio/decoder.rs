@@ -29,6 +29,7 @@ pub struct AudioSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeOutcome {
     Samples,
+    Pending,
     Eof,
 }
 
@@ -40,6 +41,9 @@ pub struct AudioDecoder {
     time_base: Option<TimeBase>,
     spec: AudioSpec,
     is_mp3: bool,
+    expected_frames: Option<u64>,
+    cursor: u64,
+    skipped: u8,
     discard_until: Option<u64>,
     sample_buf: Option<SampleBuffer<f32>>,
 }
@@ -113,6 +117,16 @@ impl AudioDecoder {
                 duration_ms,
             },
             is_mp3: codec_params.codec == CODEC_TYPE_MP3,
+            expected_frames: if path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("wav") || v.eq_ignore_ascii_case("flac"))
+            {
+                codec_params.n_frames
+            } else {
+                None
+            },
+            cursor: 0,
+            skipped: 0,
             discard_until: None,
             sample_buf: None,
         })
@@ -144,10 +158,15 @@ impl AudioDecoder {
 
     /// Decodifica o próximo pacote válido e acrescenta amostras `f32` interleaved em `out`.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> Result<DecodeOutcome> {
-        loop {
+        // Cada rodada tem trabalho finito, inclusive durante a preparação MP3.
+        for _ in 0..64 {
             let packet = match self.format.next_packet() {
                 Ok(pkt) => pkt,
                 Err(SymphoniaError::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+                    if self.skipped > 0 || self.expected_frames.is_some_and(|end| self.cursor < end)
+                    {
+                        return Err(SpotibeeError::Audio("fluxo de áudio truncado".into()));
+                    }
                     return Ok(DecodeOutcome::Eof);
                 }
                 Err(SymphoniaError::ResetRequired) => {
@@ -168,6 +187,8 @@ impl AudioDecoder {
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
                     let frames = decoded.frames();
+                    self.cursor = packet.ts().saturating_add(frames as u64);
+                    self.skipped = 0;
                     if frames == 0 {
                         continue;
                     }
@@ -211,14 +232,24 @@ impl AudioDecoder {
                     return Ok(DecodeOutcome::Samples);
                 }
                 Err(SymphoniaError::DecodeError(msg)) => {
+                    self.skipped += 1;
+                    if self.skipped >= 8 {
+                        return Err(SpotibeeError::Audio(
+                            "pacotes corrompidos consecutivos".into(),
+                        ));
+                    }
                     warn!(reason = msg, "pacote de áudio corrompido ignorado");
-                    continue;
+                    return Ok(DecodeOutcome::Pending);
                 }
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
                     continue;
                 }
                 Err(SymphoniaError::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+                    if self.skipped > 0 || self.expected_frames.is_some_and(|end| self.cursor < end)
+                    {
+                        return Err(SpotibeeError::Audio("fluxo de áudio truncado".into()));
+                    }
                     return Ok(DecodeOutcome::Eof);
                 }
                 Err(err) => {
@@ -228,6 +259,11 @@ impl AudioDecoder {
                 }
             }
         }
+        self.skipped += 1;
+        if self.skipped >= 8 {
+            return Err(SpotibeeError::Audio("decodificação sem progresso".into()));
+        }
+        Ok(DecodeOutcome::Pending)
     }
 
     /// Reposiciona o fluxo para `target_ms` e retorna a posição real alcançada em milissegundos.
@@ -259,6 +295,8 @@ impl AudioDecoder {
             .map_err(|err| SpotibeeError::Audio(format!("falha ao executar seek: {err}")))?;
 
         self.decoder.reset();
+        self.cursor = seeked.actual_ts;
+        self.skipped = 0;
 
         if self.is_mp3 {
             // No demuxer MP3, cada timestamp corresponde a um frame PCM.
@@ -379,5 +417,23 @@ pub(super) mod tests {
         let outcome = decoder.decode_next(&mut after_seek).unwrap();
         assert_eq!(outcome, DecodeOutcome::Samples);
         assert!(!after_seek.is_empty());
+    }
+
+    #[test]
+    fn truncamento_wav_apos_abertura_nao_e_fim_natural() {
+        let tmp = NamedTempFile::with_suffix(".wav").unwrap();
+        write_wav(tmp.path(), 48000, 2.);
+        tmp.as_file().set_len(96000).unwrap();
+        let mut d = AudioDecoder::open(tmp.path(), 0).unwrap();
+        let mut buf = Vec::new();
+        assert_eq!(d.decode_next(&mut buf).unwrap(), DecodeOutcome::Samples);
+        loop {
+            buf.clear();
+            match d.decode_next(&mut buf) {
+                Ok(DecodeOutcome::Samples | DecodeOutcome::Pending) => continue,
+                Ok(DecodeOutcome::Eof) => panic!("WAV incompleto tratado como EOF"),
+                Err(_) => break,
+            }
+        }
     }
 }

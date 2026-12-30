@@ -89,7 +89,7 @@ pub fn save_playback_state(conn: &Connection, state: &PlaybackState) -> Result<(
         .current_position
         .and_then(|pos| i64::try_from(pos).ok());
     let seek_ms = i64::try_from(state.seek_ms).unwrap_or(i64::MAX);
-    let volume = f64::from(state.volume.clamp(0.0, 2.0));
+    let volume = f64::from(crate::model::playback::checked_volume(state.volume)?);
     let shuffle = i64::from(state.shuffle);
     let now = unix_timestamp_secs();
 
@@ -143,7 +143,9 @@ pub fn load_playback_state(conn: &Connection) -> Result<PlaybackState> {
         )
         .optional()?;
 
-    Ok(state.unwrap_or_default())
+    let mut state = state.unwrap_or_default();
+    state.volume = crate::model::playback::checked_volume(state.volume)?;
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -170,5 +172,25 @@ mod tests {
         save_playback_state(db.conn(), &expected).unwrap();
         let loaded = load_playback_state(db.conn()).unwrap();
         assert_eq!(loaded, expected);
+    }
+
+    #[test]
+    fn r06_volume_persistido_e_restaurado_precisa_ser_finito() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn();
+        save_playback_state(conn, &PlaybackState::default()).unwrap();
+        assert!(
+            save_playback_state(
+                conn,
+                &PlaybackState {
+                    volume: f32::INFINITY,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        conn.execute("UPDATE playback_state SET volume=1e999", [])
+            .unwrap();
+        assert!(load_playback_state(conn).is_err());
     }
 }
