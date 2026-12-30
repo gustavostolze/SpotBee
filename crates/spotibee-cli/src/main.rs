@@ -215,7 +215,7 @@ fn main() -> Result<()> {
             target,
             playlist,
             volume,
-        } => commands::play::run(&mut library, &target, playlist.as_deref(), volume),
+        } => commands::play::run(library, &target, playlist.as_deref(), volume),
         Commands::Playlist { action } => commands::playlist::run(&library, action),
     }
 }

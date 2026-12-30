@@ -5,8 +5,8 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use spotibee_core::{
-    LibraryService, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerController, PlayerEvent,
-    RepeatMode,
+    PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerController, PlayerEvent, RepeatMode,
+    SessionQueue,
 };
 
 use crate::format::{format_duration, truncate_chars};
@@ -36,9 +36,8 @@ impl Drop for RawModeGuard {
 
 /// Executa o loop interativo leve do player no terminal (sem framework TUI).
 pub fn run_player_loop(
-    library: &mut LibraryService,
+    queue: &SessionQueue,
     controller: &PlayerController,
-    track_ids: &[i64],
     shuffle: bool,
 ) -> Result<()> {
     let is_tty = io::stdout().is_terminal();
@@ -68,10 +67,10 @@ pub fn run_player_loop(
                             state.current_position = Some(queue_index);
                             state.seek_ms = 0;
                         }
-                        library.save_playback_session(track_ids, &state)?;
+                        queue.confirm(&state)?;
                         started = true;
                     }
-                    library.record_track_played(track.id)?;
+                    queue.record_play(track.id)?;
                 }
                 PlayerEvent::PlaybackEnded => {
                     exit_requested = true;
@@ -163,7 +162,7 @@ pub fn run_player_loop(
     }
 
     if started {
-        library.save_playback_state(&playback_state(&final_snap, shuffle))?;
+        queue.save_state(&playback_state(&final_snap, shuffle))?;
     }
     Ok(())
 }

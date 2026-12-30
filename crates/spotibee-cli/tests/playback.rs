@@ -7,6 +7,16 @@ use spotibee_core::{AppConfig, LibraryService, PlaybackState, ScanOptions};
 
 #[test]
 fn falha_ao_abrir_arquivo_nao_substitui_sessao_anterior() {
+    check_failure(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn falha_ao_abrir_saida_nao_substitui_sessao_anterior() {
+    check_failure(false);
+}
+
+fn check_failure(remove_file: bool) {
     let dir = tempfile::tempdir().unwrap();
     let config = AppConfig::from_base_dir(dir.path());
     let mut library = LibraryService::open(&config).unwrap();
@@ -29,17 +39,33 @@ fn falha_ao_abrir_arquivo_nao_substitui_sessao_anterior() {
     library
         .save_playback_session(&[previous_id, previous_id], &state)
         .unwrap();
-    fs::remove_file(missing).unwrap();
+    let playlist = library.create_playlist("Falha", None).unwrap();
+    library.append_checked(playlist, missing_id, true).unwrap();
+    library.append_checked(playlist, missing_id, true).unwrap();
+    if remove_file {
+        fs::remove_file(missing).unwrap();
+    }
+    let conf = dir.path().join("alsa.conf");
+    fs::write(&conf, "pcm.!default { type spotibee_inexistente }").unwrap();
 
     let result = Command::new(env!("CARGO_BIN_EXE_spotibee"))
+        .env("ALSA_CONFIG_PATH", conf)
         .arg("--data-dir")
         .arg(dir.path())
         .arg("play")
-        .arg(missing_id.to_string())
+        .args(["--playlist", "Falha"])
+        .env("RUST_LOG", "warn")
         .output()
         .unwrap();
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("erro de I/O"));
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        err.contains(if remove_file { "erro de I/O" } else { "saída" }),
+        "{err}"
+    );
+    if remove_file {
+        assert_eq!(err.matches("falha ao abrir faixa").count(), 1, "{err}");
+    }
     let queue = library.load_queue().unwrap();
     assert_eq!(queue.len(), 2);
     assert!(queue.iter().all(|item| item.track.id == previous_id));

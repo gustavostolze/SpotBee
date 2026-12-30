@@ -482,3 +482,9 @@ Os originais de playlist são permanentes em `playlist-originals` junto ao catá
 O core usa unicode-normalization para decomposição canônica antes de remover marcas combinantes na comparação. Os resultados mantêm a grafia original. Ctrl+K usa FTS5 para músicas e permite alternar entre artistas, álbuns e playlists. Ctrl+F na coleção usa os termos literais separados por espaço em título, artista exibido e álbum, ou no nome de uma entidade. Apóstrofos, % e _ são literais. A fila captura o mesmo predicado e desempate.
 
 As consultas de coleção projetam IDs e posições antes de carregar os metadados da página. A contagem reflete todos os resultados mesmo com limite zero ou fim ultrapassado. A busca em uma playlist continua linear dentro da lista. Em release, 128 linhas com filtro em 100 mil ocorrências levaram 96,8 ms na primeira página e 90,3 ms no deslocamento 99.870.
+
+### 3.0.6 · Reprodução paginada na CLI
+
+LibraryService::capture_queue fixa a ordem no SQLite temporário. PlayerController::load_session_queue usa páginas de até 128 resumos, revalidando o ID na transição. A reprodução por termo limita a busca a 50. ID, playlist e retomada preservam seus próprios limites. Lacunas deslocam o cursor para a próxima posição ou a última disponível sem transferir o tempo salvo. A CLI confirma a sequência e o cursor juntos após abrir arquivo e saída. A falha inicial preserva a sessão anterior. O desktop mantém tabelas próprias.
+
+Em Linux release com 100 mil ocorrências, WAV sintético e ALSA nula, o pico mediano da CLI medido por VmHWM caiu de 41.316 para 15.216 KiB em playlist e de 41.572 para 14.944 KiB na retomada. O tempo do lançamento até a abertura caiu de 75,80 para 65,91 ms e de 70,43 para 66,15 ms, respectivamente. Cinco execuções por cenário. Abertura não mede latência física.

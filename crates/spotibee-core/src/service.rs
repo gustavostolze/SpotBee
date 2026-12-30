@@ -1,6 +1,7 @@
 pub(crate) mod batch;
 pub mod covers;
 mod home;
+pub mod session;
 pub mod verification;
 
 use std::cell::RefCell;

@@ -84,6 +84,7 @@ struct Navigation {
     pending: usize,
     failed: usize,
     staged: bool,
+    fail_fast: bool,
 }
 
 fn resolve_step(
@@ -206,7 +207,7 @@ impl PlayerController {
     }
 
     // Uma única thread por controlador, mesmo ao trocar de seleção repetidamente.
-    // A CLI não precisa criá-la. A troca de fila fecha o canal da sessão anterior.
+    // A troca de fila fecha o canal da sessão anterior.
     fn read_queue(&self, job: ReaderJob) -> Result<()> {
         if self.reader.get().is_none() {
             let (tx, rx) = mpsc::channel::<ReaderJob>();
@@ -226,12 +227,37 @@ impl PlayerController {
             .map_err(|_| SpotibeeError::Queue("leitor encerrado".into()))
     }
 
+    pub fn load_session_queue(&self, queue: &crate::SessionQueue) -> Result<()> {
+        let pages = queue.clone();
+        let refresh = queue.clone();
+        self.load_paged_at(
+            queue.first.clone(),
+            queue.start,
+            queue.count,
+            Some(queue.seek_ms),
+            move |limit, offset| pages.page(limit, offset),
+            move |id| refresh.refresh(id),
+        )
+    }
+
     /// O leitor da fila antecipa uma página e revalida cada ID fora da engine.
     pub fn load_paged_queue(
         &self,
         track: TrackSummary,
         index: usize,
         total: usize,
+        fetch: impl FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send + 'static,
+        refresh: impl FnMut(i64) -> Result<TrackSummary> + Send + 'static,
+    ) -> Result<()> {
+        self.load_paged_at(track, index, total, None, fetch, refresh)
+    }
+
+    fn load_paged_at(
+        &self,
+        track: TrackSummary,
+        index: usize,
+        total: usize,
+        session_seek: Option<u64>,
         fetch: impl FnMut(usize, usize) -> Result<Vec<TrackSummary>> + Send + 'static,
         mut refresh: impl FnMut(i64) -> Result<TrackSummary> + Send + 'static,
     ) -> Result<()> {
@@ -278,8 +304,9 @@ impl PlayerController {
                 pending: 0,
                 failed: 0,
                 staged: false,
+                fail_fast: session_seek.is_some(),
             }),
-            initial_seek_ms: 0,
+            initial_seek_ms: session_seek.unwrap_or_default(),
         })
     }
 
@@ -398,6 +425,7 @@ impl PlayerController {
                 pending: 0,
                 failed: 0,
                 staged,
+                fail_fast: false,
             }),
             initial_seek_ms: 0,
         })
@@ -511,6 +539,7 @@ impl PlayerController {
                 pending: 0,
                 failed: 0,
                 staged: false,
+                fail_fast: false,
             };
             if output
                 .send(PlayerCommand::RestoreDesktop(Box::new((nav, queue, state))))
@@ -805,6 +834,7 @@ impl AudioWorker {
                 self.queue = queue;
                 if self.navigation.is_some() {
                     self.stop_playback(false);
+                    self.restored_seek = (initial_seek_ms > 0).then_some(initial_seek_ms);
                     if self.navigation.as_ref().is_some_and(|nav| nav.staged) {
                         let _ = self.event_tx.send(PlayerEvent::QueueChanged);
                     } else {
@@ -1038,7 +1068,7 @@ impl AudioWorker {
         let _ = self.event_tx.send(PlayerEvent::Error(err.to_string()));
         if let Some(nav) = &mut self.navigation {
             nav.failed += 1;
-            if nav.failed < self.queue.len() {
+            if !nav.fail_fast && nav.failed < self.queue.len() {
                 self.navigate(Step::Next(true));
                 return;
             }
@@ -1506,6 +1536,7 @@ mod tests {
             pending: 0,
             failed: 0,
             staged: false,
+            fail_fast: false,
         });
         worker.queue = PlaybackQueue::single(track(1, "a"), 0, 2);
         worker.queue.set_repeat_mode(RepeatMode::All);
