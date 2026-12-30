@@ -192,6 +192,18 @@ impl PlayerController {
         initial_volume: f32,
         on_processed: impl Fn() + Send + 'static,
     ) -> Result<Self> {
+        Self::spawn(initial_volume, Default::default(), on_processed)
+    }
+
+    pub fn with_equalizer(initial_volume: f32, settings: crate::EqSettings) -> Result<Self> {
+        Self::spawn(initial_volume, settings, || {})
+    }
+
+    fn spawn(
+        initial_volume: f32,
+        settings: crate::EqSettings,
+        on_processed: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
         let initial_volume = checked_volume(initial_volume)?;
         let (cmd_tx, cmd_rx) = mailbox::channel();
         let (event_tx, event_rx) = cmd_tx.related();
@@ -205,6 +217,7 @@ impl PlayerController {
             .name("spotibee-audio".to_string())
             .spawn(move || {
                 let mut engine = AudioWorker::new(cmd_rx, event_tx, worker_atomics, worker_state);
+                engine.eq_settings = settings;
                 engine.run(on_processed);
             })
             .map_err(|err| {
@@ -863,6 +876,8 @@ struct AudioWorker {
     recovery: Option<recovery::Recovery>,
     watchdog: recovery::Watchdog,
     opening: Arc<std::sync::atomic::AtomicBool>,
+    eq_settings: crate::EqSettings,
+    eq: Option<crate::Equalizer>,
     gain_mode: crate::GainMode,
     gain: crate::audio::gain::GainStage,
     gain_query: Option<gain::Pending>,
@@ -909,6 +924,8 @@ impl AudioWorker {
             recovery: None,
             watchdog: Default::default(),
             opening: Arc::default(),
+            eq_settings: Default::default(),
+            eq: None,
             gain_mode: Default::default(),
             gain: Default::default(),
             gain_query: None,
@@ -1500,6 +1517,7 @@ impl AudioWorker {
         self.atomics.set_played_frames(frames);
         self.decoder = Some(decoder);
         self.converter = Some(converter);
+        self.reset_eq();
         self.reset_gain_clock();
         self.raw_buf.clear();
         self.pcm_buf.clear();
@@ -1588,6 +1606,7 @@ impl AudioWorker {
         self.seeked_to_end = false;
         self.decoder = Some(decoder);
         self.converter = Some(converter);
+        self.reset_eq();
         self.status = PlaybackStatus::Playing;
         self.atomics.set_paused(false);
         let _ = self
@@ -1660,6 +1679,7 @@ impl AudioWorker {
                     .checked_div(1_000)
                     .unwrap_or(0);
                 self.atomics.set_played_frames(frames);
+                self.reset_eq();
                 self.reset_gain_clock();
                 debug!(target_ms, actual_ms, "seek aplicado");
             }
@@ -1739,6 +1759,18 @@ impl AudioWorker {
         }
     }
 
+    fn reset_eq(&mut self) {
+        self.eq = None;
+        if self.eq_settings.enabled
+            && let Some(out) = &self.output
+        {
+            match crate::Equalizer::new(out.sample_rate, out.channels, self.eq_settings) {
+                Ok(eq) => self.eq = Some(eq),
+                Err(e) => self.report(FailureKind::Output, e.to_string(), true),
+            }
+        }
+    }
+
     fn push_pending_to_ring(&mut self) -> usize {
         let Some(output) = self.output.as_mut() else {
             return 0;
@@ -1757,21 +1789,24 @@ impl AudioWorker {
             return 0;
         }
 
-        if let Ok(mut chunk) = output.producer.write_chunk(to_write) {
-            let src = &mut self.pcm_buf[self.pcm_offset..self.pcm_offset + to_write];
-            self.gain.process(src, channels);
-            let (first, second) = chunk.as_mut_slices();
-            let first_len = first.len();
-            first.copy_from_slice(&src[..first_len]);
-            if !second.is_empty() {
-                second.copy_from_slice(&src[first_len..]);
-            }
-            chunk.commit_all();
-            self.pcm_offset += to_write;
-            return to_write;
+        let Ok(mut chunk) = output.producer.write_chunk(to_write) else {
+            return 0;
+        };
+        let src = &mut self.pcm_buf[self.pcm_offset..self.pcm_offset + to_write];
+        self.gain.process(src, channels);
+        let failure = self.eq.as_mut().and_then(|eq| eq.process(src).err());
+        let (first, second) = chunk.as_mut_slices();
+        let first_len = first.len();
+        first.copy_from_slice(&src[..first_len]);
+        if !second.is_empty() {
+            second.copy_from_slice(&src[first_len..]);
         }
-
-        0
+        chunk.commit_all();
+        self.pcm_offset += to_write;
+        if let Some(e) = failure {
+            self.report(FailureKind::Output, e.to_string(), true);
+        }
+        to_write
     }
 
     fn flush_ring_buffer(&self) -> bool {
@@ -1794,6 +1829,7 @@ impl AudioWorker {
 
     fn stop_playback(&mut self, notify_ended: bool) {
         self.gain_query = None;
+        self.eq = None;
         self.gain = Default::default();
         self.start_at = None;
         self.resume_next = false;

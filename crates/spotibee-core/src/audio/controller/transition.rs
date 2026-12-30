@@ -8,6 +8,8 @@ pub(super) struct Transition {
     next: Prepared,
     converter: PcmConverter,
     gain: GainStage,
+    eq: Option<crate::Equalizer>,
+    eq_error: Option<SpotibeeError>,
     block: Vec<f32>,
     tail: usize,
     staged: usize,
@@ -25,6 +27,7 @@ impl Transition {
         out: &AudioOutput,
         late: bool,
         mut gain: GainStage,
+        mut eq: Option<crate::Equalizer>,
     ) -> Result<Self> {
         let t = &next.target;
         let last = next.end && final_item(t.index, t.total, t.repeat_mode);
@@ -59,7 +62,10 @@ impl Transition {
         gain.process(end_a, channels);
         let mut gain = GainStage::new(t.gain);
         gain.process(start_b, channels);
+        let eq_error = eq.as_mut().and_then(|f| f.process(&mut block[..n]).err());
         Ok(Self {
+            eq,
+            eq_error,
             gain,
             next,
             converter,
@@ -130,6 +136,10 @@ impl AudioWorker {
         self.decoder = Some(p.decoder);
         self.converter = Some(step.converter);
         self.gain = step.gain;
+        self.eq = step.eq;
+        if let Some(e) = step.eq_error {
+            self.report(FailureKind::Output, e.to_string(), true);
+        }
         self.decoder_eof = p.end;
         self.seeked_to_end = false;
         self.tail_finished = step.last;
@@ -226,7 +236,7 @@ impl AudioWorker {
             && self.preparation.done
             && let Some(p) = self.preparation.take()
         {
-            match Transition::new(p, conv, out, self.tail_finished, self.gain) {
+            match Transition::new(p, conv, out, self.tail_finished, self.gain, self.eq.clone()) {
                 Ok(step) => self.transition = Some(step),
                 Err(e) => {
                     self.preparation.done = true;

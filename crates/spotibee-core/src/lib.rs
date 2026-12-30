@@ -12,6 +12,7 @@ pub mod service;
 
 pub use audio::PlayerController;
 pub use audio::devices::{OutputDevice, OutputFormat, OutputStatus};
+pub use audio::eq::{EQ_HZ, EqCurve, EqMargin, EqSettings, Equalizer};
 pub use audio::gain::{GainChoice, GainLevel, GainMode, GainReport, GainSource};
 pub use audio::output::OutputMetrics;
 pub use config::AppConfig;

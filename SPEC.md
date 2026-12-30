@@ -558,3 +558,9 @@ Mudanças manuais partem do fator corrente em 10 ms de áudio novo e respeitam i
 A migração 0016 separa os modos da CLI e do desktop da sessão de reprodução. Na primeira abertura e diante de valor desconhecido, usar Desligado. Comunicar configuração inválida e falhas de gravação. A CLI oferece `replaygain [off|track|album] [--track ID]` para configurar e prever o efeito e a tecla `g` durante a reprodução. No desktop, usar o submenu ReplayGain em F10.
 
 `PlayerController::replay_gain` informa a escolha, a origem, o teto, o alvo e o fator entregue de acordo com os frames consumidos. Antes da entrega, indica espera de áudio. Volume mestre e dados de origem permanecem independentes. O comando `info` mantém os metadados separados da previsão.
+
+### 3.4.1 · Filtros e margem de ganho
+
+`EqCurve` aceita valores finitos de −12 a +12 dB para pré-ganho e centros de 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000 e 16000 Hz. `PlayerController::with_equalizer` inicia com uma curva. O padrão continua desligado. O produtor aplica pré-ganho e biquads de pico com Q √2, depois do ReplayGain e antes do buffer de saída. A memória é independente por canal. A passagem natural usa uma cópia especulativa do filtro. O caminho neutro preserva os bits do PCM.
+
+Os filtros mantêm estados e coeficientes em f64 e verificam estabilidade pelo critério de Jury. Suspender centros em Nyquist ou acima dele e bandas instáveis. Em falha aritmética, desarmar o filtro e informar o erro. `Equalizer::margin` estima reforço nos centros e em malha logarítmica com refinamento local. Sugere atenuação em dB inteiros até 12 e informa eventual excesso, sem alterar a curva ou garantir ausência de saturação.
