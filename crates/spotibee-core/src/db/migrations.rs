@@ -82,6 +82,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 18,
         sql: include_str!("../../migrations/0018_smart_revision.sql"),
     },
+    Migration {
+        version: 19,
+        sql: include_str!("../../migrations/0019_smart_revisions.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.

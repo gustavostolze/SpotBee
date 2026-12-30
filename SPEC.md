@@ -597,3 +597,9 @@ A estimativa de risco assume entrada de pico unitário após ReplayGain. `Output
 `evaluate_smart` fixa a revisão do catálogo e um instante Unix em segundos. Uma captura temporária de IDs por conexão, substituída na próxima avaliação, sem manter transação entre páginas. `smart_page` recusa uma captura substituída ou desatualizada e devolve até 512 itens. A migração 0018 inclui mudanças de tags, créditos e gêneros na revisão.
 
 Filtrar disponíveis, avaliar condições, ordenar com desempate por ID crescente e nulos no final (exceto never_first), limitar a coleção e só então filtrar, reordenar e paginar a visão. Para N dias, usar o intervalo fechado até agora, sem incluir datas futuras. Mais de N dias exige data anterior ao corte. `SmartEvaluation::expired` indica quando reavaliar, inclusive após retrocesso do relógio. As páginas de uma mesma captura usam o instante original.
+
+### 3.5.3 · Edição e cópia comum
+
+A migração 0019 atribui uma revisão monotônica a cada definição em playlists, inclusive quando o ID é reutilizado. A fachada exige ID e revisão para editar a regra, renomear, duplicar, congelar ou excluir. O histórico de revisões não permite que uma edição desatualizada sobrescreva a atual. Definições incompatíveis ou com membros legados conflitantes ficam preservadas e indisponíveis. Inclusão, arraste e remoção manuais são recusados também em lote.
+
+Na CLI, `smart preview regra.json` mostra total e página sem salvar. Usar `smart create Nome regra.json` e `smart show ID`. Os comandos `edit`, `rename`, `duplicate`, `freeze` e `delete` recebem ID e revisão antes do arquivo ou nome quando aplicável. A cópia comum recebe ocorrências próprias na ordem integral da regra, com data da cópia e sem filtro temporário. Em caso de falha toda a cópia é revertida.

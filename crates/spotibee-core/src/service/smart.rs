@@ -1,3 +1,6 @@
+mod definitions;
+pub(crate) use definitions::manual;
+pub use definitions::{SmartKey, SmartPlaylist};
 mod evaluation;
 pub use evaluation::SmartEvaluation;
 

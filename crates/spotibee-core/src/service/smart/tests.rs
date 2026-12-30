@@ -1,4 +1,5 @@
 use super::*;
+use crate::CoverEdit;
 fn catalog() -> Result<LibraryService> {
     let lib = LibraryService::open_in_memory(PathBuf::new())?;
     lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
@@ -202,5 +203,104 @@ fn avaliacao_invalida_apos_outra_conexao() -> Result<()> {
         VALUES(1,'a',1,1,'a',1,'abc',1000,'wav',1,1);")?;
     assert!(first.smart_page(&view, "", None, 1, 0).is_err());
     assert_eq!(first.evaluate_smart(&rule, 1)?.total, 1);
+    Ok(())
+}
+
+#[test]
+fn inteligente_preserva_copia_comum_e_recusa_membros() -> Result<()> {
+    let lib = catalog()?;
+    lib.db
+        .conn()
+        .execute_batch("UPDATE tracks SET rating=90 WHERE id<3")?;
+    let rule = SmartRule::parse(r#"{"version":1,"rule":{"number":["rating",{"ge":4.5}]}}"#)?;
+    let preview = lib.evaluate_smart(&rule, 0)?;
+    assert_eq!(preview.total, 2);
+    assert!(lib.list_playlists()?.is_empty());
+    let a = lib.create_smart("Top", Some("Minhas"), &rule)?;
+    let key = a.key;
+    assert!(lib.add_track_to_playlist("Top", 1).is_err());
+    assert!(lib.move_playlist_occurrence(key.id, 1, 2, false).is_err());
+    assert!(lib.remove_playlist_occurrence(key.id, 1).is_err());
+    let db = lib.db.conn();
+    db.execute_batch("CREATE TRIGGER falha BEFORE INSERT ON playlist_tracks WHEN NEW.position=1 BEGIN SELECT RAISE(ABORT,'disco cheio'); END;")?;
+    assert!(lib.freeze_smart(key, "Cópia").is_err());
+    assert_eq!(lib.list_playlists()?.len(), 1);
+    db.execute_batch("DROP TRIGGER falha")?;
+    let id = lib.freeze_smart(key, "Cópia")?;
+    assert_eq!(lib.playlist_occurrences(id, 10, 0)?.len(), 2);
+    db.execute_batch("UPDATE tracks SET rating=80 WHERE id=2")?;
+    assert_eq!(lib.evaluate_smart(&rule, 0)?.total, 1);
+    assert_eq!(lib.get_playlist_page("Cópia", 10, 0)?.len(), 2);
+    let copy = lib.duplicate_smart(key, "Outra")?;
+    let edited = lib.rename_smart(key, "Nova")?;
+    assert_ne!(key, edited.key);
+    assert!(lib.edit_smart(key, &rule).is_err());
+    let edited = lib.edit_smart(
+        edited.key,
+        &SmartRule::parse(r#"{"version":1,"rule":"available"}"#)?,
+    )?;
+    assert_eq!(edited.description.as_deref(), Some("Minhas"));
+    assert_eq!(lib.smart_playlist(copy.key.id)?.rule, rule);
+    lib.delete_smart(edited.key)?;
+    assert!(lib.smart_playlist(key.id).is_err());
+    assert!(lib.get_track_summary(2)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn inteligente_legada_conflitante_ou_futura_fica_intacta() -> Result<()> {
+    let lib = catalog()?;
+    let db = lib.db.conn();
+    db.execute_batch("INSERT INTO playlists(id,name,is_smart,smart_query,created_at,updated_at)
+        VALUES(1,'Futura',1,'{\"version\":2}',1,1),(2,'Conflito',0,NULL,1,1);
+        INSERT INTO playlist_tracks VALUES(1,2,0,1,1);
+        UPDATE playlists SET is_smart=1,smart_query='{\"version\":1,\"rule\":\"available\"}' WHERE id=2;")?;
+    for id in 1..=2 {
+        assert!(lib.smart_playlist(id).is_err());
+        assert!(
+            lib.edit_playlist(id, "Mudar", "", &CoverEdit::Keep)
+                .is_err()
+        );
+        assert!(lib.remove_playlist_occurrence(id, 1).is_err());
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM playlist_tracks", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn inteligente_recusa_destino_de_lote_e_revisao_de_outra_conexao() -> Result<()> {
+    use crate::{Batch, BatchAction, Destination, Duplicates, Selection};
+    let rule = SmartRule::parse(r#"{"version":1,"rule":"available"}"#)?;
+    let lib = catalog()?;
+    let p = lib.create_smart("Origem", None, &rule)?;
+    let batch = Batch {
+        source: Collection::LocalTracks,
+        query: String::new(),
+        selection: Selection::new(3, 0..3),
+    };
+    lib.freeze_batch(&batch, lib.view_revision()?)?;
+    let error = lib
+        .apply_batch(
+            &batch,
+            BatchAction::Append(Destination::Existing(p.key.id), Duplicates::All),
+        )
+        .err();
+    assert!(error.is_some_and(|e| e.to_string().contains("congele")));
+    let dir = tempfile::tempdir()?;
+    let config = AppConfig::from_base_dir(dir.path());
+    let a = LibraryService::open(&config)?;
+    let b = LibraryService::open(&config)?;
+    let p = a.create_smart("Origem", None, &rule)?;
+    let changed = b.rename_smart(p.key, "Alterada")?;
+    assert!(a.delete_smart(p.key).is_err());
+    assert_eq!(a.smart_playlist(p.key.id)?.key, changed.key);
+    b.delete_smart(changed.key)?;
+    let new = a.create_smart("Nova", None, &rule)?;
+    assert_ne!(new.key.revision, changed.key.revision);
+    assert!(b.rename_smart(changed.key, "Antiga").is_err());
     Ok(())
 }

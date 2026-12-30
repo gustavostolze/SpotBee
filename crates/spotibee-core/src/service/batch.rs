@@ -241,6 +241,7 @@ impl LibraryService {
                 SELECT DISTINCT track_id,?1 FROM active WHERE true ON CONFLICT(track_id) DO NOTHING",[now])?,
             BatchAction::Remove=>match batch.source.base(){
                 Collection::Playlist(id)=>{
+                    super::smart::manual(&tx,*id)?;
                     let n=tx.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1 AND id IN (SELECT source_id FROM active)",[id])?;
                     if n!=batch.selection.count() {return Err(stale());}
                     tx.execute("UPDATE playlists SET updated_at=?1 WHERE id=?2",params![now,id])?;
@@ -258,6 +259,7 @@ impl LibraryService {
                     Destination::Existing(id)=>id,
                     Destination::New(name)=>library_repo::create_playlist(&tx,&name,None)?,
                 };
+                super::smart::manual(&tx,id)?;
                 let n=tx.execute("WITH chosen AS MATERIALIZED (
                     SELECT track_id,position FROM active WHERE ?2
                     UNION ALL

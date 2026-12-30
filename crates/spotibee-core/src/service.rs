@@ -277,6 +277,7 @@ impl LibraryService {
         };
         let now = crate::db::unix_timestamp_secs();
         let tx = self.db.conn().unchecked_transaction()?;
+        smart::manual(&tx, id)?;
         let artwork = replacement
             .as_ref()
             .map(|art| library_repo::upsert_artwork(&tx, art, now))
@@ -310,6 +311,7 @@ impl LibraryService {
     ) -> Result<()> {
         use rusqlite::params;
         let tx = self.db.conn().unchecked_transaction()?;
+        smart::manual(&tx, playlist)?;
         let position = |key: i64| {
             tx.query_row(
                 "SELECT position FROM playlist_tracks WHERE playlist_id=?1 AND id=?2",
@@ -344,6 +346,7 @@ impl LibraryService {
 
     pub fn remove_playlist_occurrence(&self, playlist: i64, id: i64) -> Result<()> {
         let tx = self.db.conn().unchecked_transaction()?;
+        smart::manual(&tx, playlist)?;
         if tx.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id=?1 AND id=?2",
             rusqlite::params![playlist, id],

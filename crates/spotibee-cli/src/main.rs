@@ -59,6 +59,11 @@ enum MoveAction {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Cria e edita playlists inteligentes com documentos JSON locais.
+    Smart {
+        #[command(subcommand)]
+        action: commands::smart::Action,
+    },
     /// Presets compartilhados e curva local da CLI.
     Eq {
         #[command(subcommand)]
@@ -152,6 +157,7 @@ fn main() -> Result<()> {
     let mut library = LibraryService::open(&config)?;
 
     match cli.command {
+        Commands::Smart { action } => commands::smart::run(&library, action),
         Commands::Eq { action } => commands::eq::run(&library, action),
         Commands::Outputs => player_ui::list_outputs(),
         Commands::Replaygain { mode, track } => {
