@@ -184,6 +184,13 @@ impl ActiveQueue {
     }
 
     pub fn current(&self) -> Result<PlaybackQueue> {
+        if self.index >= self.len {
+            return Ok(PlaybackQueue {
+                len: self.len,
+                shuffled: self.seed.is_some(),
+                ..Default::default()
+            });
+        }
         let id = self.track_id()?;
         let track = library_repo::get_track_summary(self.db.conn(), id)?
             .filter(|t| !t.is_missing)
@@ -396,6 +403,9 @@ impl ActiveQueue {
     }
 
     pub fn next(&mut self, mode: RepeatMode, manual: bool) -> Result<bool> {
+        if self.index >= self.len {
+            return Ok(false);
+        }
         if (manual || mode != RepeatMode::One) && self.follow_history(true)? {
             return Ok(true);
         }
@@ -461,6 +471,87 @@ mod tests {
             INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
             SELECT i,1,printf('%d.wav',i),1,1,'x',1,printf('Pista %06d',i),1000,'wav',1,1 FROM seq",[count]).unwrap();
         db
+    }
+
+    fn reopen(q: ActiveQueue) -> (ActiveQueue, crate::PlaybackState) {
+        q.db.conn()
+            .execute_batch("DROP TABLE active; DROP TABLE trail")
+            .unwrap();
+        ActiveQueue::restore(q.db).unwrap().unwrap()
+    }
+
+    #[test]
+    fn exclusao_na_fila_ativa_recupera_fifo_e_preserva_historico() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("som.wav");
+        std::fs::write(&path, []).unwrap();
+        let db = catalog(5);
+        db.conn()
+            .execute(
+                "UPDATE tracks SET path=?1 WHERE id=4",
+                [path.to_string_lossy()],
+            )
+            .unwrap();
+        let mut q = ActiveQueue::prepare(db, Some(""), 0, 1).unwrap();
+        q.played(1).unwrap();
+        q.next(RepeatMode::Off, true).unwrap();
+        q.played(2).unwrap();
+        q.insert(5, true).unwrap();
+        q.insert(4, true).unwrap();
+        q.insert(4, true).unwrap();
+        q.shuffle(Some(7)).unwrap();
+        let state = crate::PlaybackState {
+            seek_ms: 135000,
+            volume: 0.3,
+            repeat_mode: RepeatMode::All,
+            ..Default::default()
+        };
+        q.save(&state, Some(2)).unwrap();
+        q.db.conn()
+            .execute_batch(
+                "DELETE FROM tracks WHERE id IN (2,3); UPDATE tracks SET is_missing=1 WHERE id=5",
+            )
+            .unwrap();
+        assert!(q.current().is_err());
+        let (mut q, restored) = reopen(q);
+        assert_eq!(restored.seek_ms, 0);
+        assert_eq!(restored.volume, state.volume);
+        assert_eq!(restored.repeat_mode, RepeatMode::All);
+        assert_eq!(q.seed, Some(7));
+        assert_eq!(q.track_id().unwrap(), 4);
+        assert_eq!(q.page(q.index).unwrap()[1].track.id, 4);
+        let current = q.current().unwrap().active_id;
+        q.save(&restored, current).unwrap();
+        let (mut q, saved) = reopen(q);
+        assert_eq!(restored, saved);
+        q.previous().unwrap();
+        assert_eq!(q.track_id().unwrap(), 1);
+    }
+
+    #[test]
+    fn excluir_ultima_nao_reinicia_ciclo_nem_descarta_anteriores() {
+        for size in [1, 3] {
+            let mut q =
+                ActiveQueue::prepare(catalog(size), Some(""), size - 1, size as i64).unwrap();
+            let state = crate::PlaybackState {
+                repeat_mode: RepeatMode::All,
+                seek_ms: 333,
+                ..Default::default()
+            };
+            q.save(&state, Some(size as i64)).unwrap();
+            q.db.conn()
+                .execute("DELETE FROM tracks WHERE id=?1", [size])
+                .unwrap();
+            let (mut q, state) = reopen(q);
+            assert_eq!(state.current_position, None);
+            assert_eq!(state.seek_ms, 0);
+            assert!(!q.next(RepeatMode::All, false).unwrap());
+            q.save(&state, None).unwrap();
+            let (q, state) = reopen(q);
+            assert_eq!(state.current_position, None);
+            assert_eq!(q.page(0).unwrap().len(), size - 1);
+            assert!(q.current().unwrap().current().is_none());
+        }
     }
 
     #[test]

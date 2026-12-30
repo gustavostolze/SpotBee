@@ -113,3 +113,12 @@ pub enum PlayerEvent {
     PlaybackEnded,
     Error(String),
 }
+
+/// Referência da sessão anterior à v11, sem prova de identidade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingOccurrence {
+    pub id: i64,
+    pub position: usize,
+    pub old_track_id: i64,
+    pub was_current: bool,
+}

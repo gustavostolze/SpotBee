@@ -338,14 +338,14 @@ pub fn upsert_scanned_track(
     } else {
         conn.execute(
             "INSERT INTO tracks (
-                root_id, path, file_size, mtime_ns, content_hash, scan_generation, is_missing,
+                id, root_id, path, file_size, mtime_ns, content_hash, scan_generation, is_missing,
                 title, sort_title, album_id, primary_artist_id,
                 track_number, track_total, disc_number, disc_total, year, artwork_id,
                 duration_ms, sample_rate, channels, bit_depth, bitrate_kbps, codec,
                 replaygain_track_db, replaygain_album_db, replaygain_track_peak, replaygain_album_peak,
                 added_at, updated_at, artwork_embedded
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, 0,
+                (SELECT last_id+1 FROM track_sequence), ?1, ?2, ?3, ?4, ?5, ?6, 0,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21, ?22,

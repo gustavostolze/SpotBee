@@ -755,8 +755,12 @@ impl AudioWorker {
                     self.confirmed = true;
                     self.atomics.set_volume(state.volume);
                     self.atomics.set_paused(true);
-                    self.restore_seek(seek);
-                    self.set_status(PlaybackStatus::Paused);
+                    if self.queue.current().is_some() {
+                        self.restore_seek(seek);
+                        self.set_status(PlaybackStatus::Paused);
+                    } else {
+                        self.set_status(PlaybackStatus::Stopped);
+                    }
                     let _ = self.event_tx.send(PlayerEvent::QueueChanged);
                 }
             }

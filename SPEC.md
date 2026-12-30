@@ -450,3 +450,11 @@ Consultar por seção, com limite e paginação em Mostrar tudo. Usar `last_play
 A partir da referência visual, usar filtros compactos, grade de até quatro atalhos por linha e fileiras horizontais com capa, título e informação secundária. Adaptar quantidades à área central. Carregar apenas o trecho visível e pequena margem. A 2.1 mantém 256 linhas, 96 miniaturas de 72 px e duas capas de 512 px. A 2.8.1 limita o cache intermediário a 32 imagens de 192 px e usa miniaturas além desse orçamento por quadro. São 4,5 MiB adicionais de pixels RGBA, além de cópias e recursos do driver.
 
 Manter threads e canais padrão, virtualização e descarte de resultados obsoletos. Executar SQLite, scanner, leitura e redução de imagens fora da interface e da decodificação. O callback CPAL continua restrito ao ring buffer e atômicos, sem alocação, locks ou I/O. Toda mudança de schema exige nova migração numerada após 0003 e testes com dados existentes. Validar índices com planos de consulta e custo de escrita. Bandeja, MPRIS e SMTC pertencem ao desktop e usam os mesmos comandos do player.
+
+## 10. Fase 3
+
+### 3.0.1 · Identidade após exclusão
+
+A migração 0011 mantém uma marca crescente por banco, incluindo números órfãos conhecidos. O scanner escolhe o próximo ID no próprio INSERT e o SQLite rejeita reutilização. Não há renumeração de faixas nem reconstrução do FTS. A fila da CLI continua protegida por chave estrangeira. Na sessão antiga do desktop, apenas a ocorrência de playlist ainda ligada à faixa comprova o vínculo. As demais ficam em pending_desktop e pending_history. LibraryService::pending_desktop lista até 128 referências por vez para uma nova escolha explícita sem transferir tempo nem histórico.
+
+Ao reabrir, a fila compacta lacunas de exclusão definitiva e mantém as ausências temporárias. Se a atual foi excluída ou ficou pendente, a próxima disponível na ordem salva fica em pausa a 0:00. Sem sucessora, a fila fica parada sem atual, inclusive após salvar e reabrir. O desktop só registra reprodução ao iniciar.

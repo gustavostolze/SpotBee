@@ -185,3 +185,46 @@ fn ranking_paginado_preserva_ordem_e_invalida_apos_scan_externo() {
         expected[1].id
     );
 }
+
+#[test]
+fn prune_nao_reutiliza_id_da_sessao_aberta_em_outra_conexao() {
+    use spotibee_core::db::Database;
+    let tmp = tempdir().unwrap();
+    let config = AppConfig::from_base_dir(tmp.path().join("data"));
+    let folder = tmp.path().join("music");
+    fs::create_dir(&folder).unwrap();
+    let mut scanner = LibraryService::open(&config).unwrap();
+    let reader = Database::open(config.db_path()).unwrap();
+    let conn = reader.conn();
+    let scan = |service: &mut LibraryService| {
+        let report = service
+            .scan_directory(&folder, ScanOptions { prune: true }, |_| {})
+            .unwrap();
+        assert_eq!(report.failed, 0);
+    };
+    let old = folder.join("Old.wav");
+    write_wav(&old, 44100, 440., 0.1);
+    scan(&mut scanner);
+    let id = scanner.search_tracks("Old", 1).unwrap()[0].id;
+    conn.execute(
+        "INSERT INTO desktop_queue(id,position,manual,track_id) VALUES(1,0,0,?1)",
+        [id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO desktop_session VALUES(1,1,42,0.5,'off',NULL,0)",
+        [],
+    )
+    .unwrap();
+    let resolved = || {
+        conn.query_row("SELECT max(title) FROM desktop_session s JOIN desktop_queue q ON q.id=s.current_id JOIN tracks t ON t.id=q.track_id", [], |r| r.get::<_, Option<String>>(0)).unwrap()
+    };
+    assert_eq!(resolved().as_deref(), Some("Old"));
+    fs::remove_file(old).unwrap();
+    scan(&mut scanner);
+    assert_eq!(resolved(), None);
+    write_wav(&folder.join("New.wav"), 44100, 880., 0.1);
+    scan(&mut scanner);
+    assert_eq!(resolved(), None);
+    assert!(scanner.search_tracks("New", 1).unwrap()[0].id > id);
+}

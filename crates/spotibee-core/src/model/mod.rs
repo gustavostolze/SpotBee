@@ -7,7 +7,8 @@ pub use library::{
     PlaylistOccurrence, PlaylistSummary, ScanProgress, ScanReport, SortKey, TrackOrder,
 };
 pub use playback::{
-    Occurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, QueueItem, RepeatMode,
+    Occurrence, PendingOccurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent,
+    QueueItem, RepeatMode,
 };
 pub use track::{
     ArtistRole, AudioProperties, ExtraTag, LibraryTrack, ReplayGain, TrackArtist, TrackDetail,

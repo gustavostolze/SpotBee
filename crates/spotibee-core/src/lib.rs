@@ -15,10 +15,10 @@ pub use config::AppConfig;
 pub use error::{Result, SpotibeeError};
 pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, CoverEdit, Directory, Entry, ExtraTag,
-    HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PlaybackSnapshot,
-    PlaybackState, PlaybackStatus, PlayerEvent, PlaylistOccurrence, PlaylistSummary, QueueItem,
-    RepeatMode, ReplayGain, ScanProgress, ScanReport, SortKey, TrackArtist, TrackDetail,
-    TrackOrder, TrackSummary,
+    HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PendingOccurrence,
+    PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, PlaylistOccurrence,
+    PlaylistSummary, QueueItem, RepeatMode, ReplayGain, ScanProgress, ScanReport, SortKey,
+    TrackArtist, TrackDetail, TrackOrder, TrackSummary,
 };
 pub use scanner::ScanOptions;
 pub use service::LibraryService;

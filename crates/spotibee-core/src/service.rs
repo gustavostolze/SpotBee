@@ -55,6 +55,25 @@ impl LibraryService {
         })
     }
 
+    /// O ID antigo é apenas informativo. Para recuperar, o cliente seleciona
+    /// explicitamente a faixa correta e a enfileira como uma nova ocorrência.
+    pub fn pending_desktop(&self, offset: usize) -> Result<Vec<crate::PendingOccurrence>> {
+        let mut stmt = self.db.conn().prepare(
+            "SELECT id,position,track_id,old_seek_ms IS NOT NULL FROM pending_desktop
+             ORDER BY position LIMIT 128 OFFSET ?1",
+        )?;
+        Ok(stmt
+            .query_map([offset], |r| {
+                Ok(crate::PendingOccurrence {
+                    id: r.get(0)?,
+                    position: r.get(1)?,
+                    old_track_id: r.get(2)?,
+                    was_current: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Executa a varredura incremental de uma pasta local.
     pub fn scan_directory<F>(
         &mut self,

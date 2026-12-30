@@ -412,6 +412,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ### Fase 3 — Recursos de Assinatura (Estilo MusicBee)
 
+- [x] **3.0.1** A migração 0011 reserva IDs e separa referências incertas. R01 reproduzido e corrigido. Formatação, Clippy e 120 testes passaram no Linux. A 2.10.5 continua aberta para homologação Windows.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).

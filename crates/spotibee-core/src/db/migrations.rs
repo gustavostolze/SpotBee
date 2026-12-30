@@ -50,6 +50,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 10,
         sql: include_str!("../../migrations/0010_home_shortcuts.sql"),
     },
+    Migration {
+        version: 11,
+        sql: include_str!("../../migrations/0011_track_identity.sql"),
+    },
 ];
 
 /// Executa todas as migrações ainda não registradas na tabela `schema_migrations`.
@@ -101,6 +105,60 @@ fn is_applied(conn: &Connection, version: i64) -> rusqlite::Result<bool> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v10_isola_referencias_incertas_e_reverte_falha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("ok.wav");
+        std::fs::write(&wav, []).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at INTEGER NOT NULL);").unwrap();
+        for m in &MIGRATIONS[..10] {
+            conn.execute_batch(m.sql).unwrap();
+            conn.execute("INSERT INTO schema_migrations VALUES(?1,0)", [m.version])
+                .unwrap();
+        }
+        conn.execute_batch("INSERT INTO library_roots VALUES(1,'/test',0,NULL);
+            INSERT INTO tracks(id,root_id,path,file_size,mtime_ns,content_hash,scan_generation,title,duration_ms,codec,added_at,updated_at)
+            VALUES(1,1,'novo',1,0,'x',1,'Reutilizado',1,'wav',0,0),(2,1,'antigo',1,0,'y',1,'Mantido',1,'wav',0,0);
+            INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'P',0,0);
+            INSERT INTO playlist_tracks VALUES(15,1,0,2,10);
+            INSERT INTO desktop_queue VALUES(1,0,0,1,NULL,NULL),(2,1,0,2,15,NULL),(3,2,0,99,NULL,NULL);
+            INSERT INTO desktop_session VALUES(1,1,123,0.7,'all',NULL,1);
+            INSERT INTO desktop_history VALUES(1,1);
+            INSERT INTO playback_queue VALUES(0,2,0);
+            CREATE TRIGGER inject BEFORE INSERT ON schema_migrations WHEN NEW.version=11 BEGIN SELECT raise(ABORT,'teste'); END;").unwrap();
+        conn.execute(
+            "UPDATE tracks SET path=?1 WHERE id=2",
+            [wav.to_string_lossy()],
+        )
+        .unwrap();
+        assert!(run_migrations(&mut conn).is_err());
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM desktop_queue", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            3
+        );
+        conn.execute_batch("DROP TRIGGER inject").unwrap();
+        run_migrations(&mut conn).unwrap();
+        run_migrations(&mut conn).unwrap();
+        for (sql, n) in [
+            ("SELECT count(*) FROM pending_desktop", 2),
+            ("SELECT count(*) FROM pending_history", 1),
+            ("SELECT count(*) FROM desktop_history", 0),
+            ("SELECT last_id FROM track_sequence", 99),
+            ("SELECT track_id FROM playback_queue", 2),
+            ("SELECT count(*) FROM pragma_foreign_key_check", 0),
+        ] {
+            assert_eq!(conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), n);
+        }
+        let (q, state) = crate::queue::active::ActiveQueue::restore(crate::db::Database { conn })
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.seek_ms, 0);
+        assert_eq!(q.current().unwrap().current().unwrap().id, 2);
+    }
 
     #[test]
     fn atualiza_banco_v1_preservando_faixas_e_origem_desconhecida() {
