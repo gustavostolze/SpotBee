@@ -1,5 +1,7 @@
+use super::devices;
 use super::mailbox::{self, Rx, Tx};
 use crate::{FailureKind, PlaybackFailure, model::playback::checked_volume};
+use crate::{OutputDevice, OutputStatus};
 use std::cell::OnceCell;
 use std::sync::mpsc::{self, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -43,6 +45,7 @@ enum PlayerCommand {
     SeekMs(u64),
     SeekRelativeMs(i64),
     SetVolume(f32),
+    SelectOutput(Option<String>),
     Next,
     Previous,
     SetRepeatMode(RepeatMode),
@@ -124,6 +127,7 @@ struct SharedUiState {
     queue_len: usize,
     duration_ms: u64,
     output_sample_rate: u32,
+    output_status: Arc<OutputStatus>,
     shuffle: bool,
     repeat_mode: RepeatMode,
 }
@@ -138,6 +142,7 @@ impl Default for SharedUiState {
             queue_len: 0,
             duration_ms: 0,
             output_sample_rate: 44_100,
+            output_status: Arc::default(),
             shuffle: false,
             repeat_mode: RepeatMode::Off,
         }
@@ -194,6 +199,29 @@ impl PlayerController {
             worker: Some(worker),
             reader: OnceCell::new(),
         })
+    }
+
+    pub fn output_devices() -> Result<Vec<OutputDevice>> {
+        devices::list()
+    }
+
+    /// None acompanha o padrão na próxima abertura deliberada.
+    pub fn select_output(&self, id: Option<&str>) -> Result<()> {
+        if self.snapshot().status == PlaybackStatus::Stopped
+            && let Some(id) = id
+        {
+            let (_, info) = devices::resolve(Some(id))?;
+            devices::config(&info.formats, 48000)?;
+        }
+        self.send(PlayerCommand::SelectOutput(id.map(str::to_owned)))
+    }
+
+    pub fn output_status(&self) -> Arc<OutputStatus> {
+        self.ui_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .output_status
+            .clone()
     }
 
     pub fn play_track(&self, track: TrackSummary) -> Result<()> {
@@ -722,6 +750,7 @@ struct AudioWorker {
     queue: PlaybackQueue,
     navigation: Option<Navigation>,
     output: Option<AudioOutput>,
+    selected: Option<String>,
     decoder: Option<AudioDecoder>,
     converter: Option<PcmConverter>,
 
@@ -753,6 +782,7 @@ impl AudioWorker {
             queue: PlaybackQueue::default(),
             navigation: None,
             output: None,
+            selected: None,
             decoder: None,
             converter: None,
             raw_buf: Vec::with_capacity(8192),
@@ -1098,6 +1128,11 @@ impl AudioWorker {
                     self.perform_seek(target);
                 }
             }
+            PlayerCommand::SelectOutput(id) => {
+                if let Err(err) = self.switch_output(id, AudioOutput::open) {
+                    self.report(FailureKind::Output, err.to_string(), true);
+                }
+            }
             PlayerCommand::SetVolume(vol) => {
                 self.atomics.set_volume(vol);
             }
@@ -1190,6 +1225,59 @@ impl AudioWorker {
         }
     }
 
+    fn switch_output(
+        &mut self,
+        id: Option<String>,
+        open: impl FnOnce(u32, Arc<SharedAudioAtomics>, Option<&str>) -> Result<AudioOutput>,
+    ) -> Result<()> {
+        let Some(decoder) = self.decoder.as_ref() else {
+            self.selected = id;
+            self.sync_ui_state();
+            return Ok(());
+        };
+        let rate = decoder.spec().sample_rate;
+        let previous = self.status;
+        self.atomics.set_paused(true);
+        self.set_status(PlaybackStatus::Paused);
+        let ms = self.current_position_ms();
+        let next = open(rate, self.atomics.clone(), id.as_deref())?;
+        self.install_output(next, ms)?;
+        self.selected = id;
+        self.atomics.set_paused(previous != PlaybackStatus::Playing);
+        self.set_status(previous);
+        Ok(())
+    }
+
+    // Prepara o novo decoder em separado. Até a confirmação, o anterior
+    // continua disponível em pausa com seu próprio ring.
+    fn install_output(&mut self, output: AudioOutput, ms: u64) -> Result<()> {
+        let track = self
+            .queue
+            .current()
+            .ok_or_else(|| SpotibeeError::Queue("sem faixa atual".into()))?;
+        let mut decoder = AudioDecoder::open(&track.path, track.duration_ms)?;
+        if ms > 0 {
+            decoder.seek_exact_ms(ms)?;
+        }
+        let converter =
+            PcmConverter::for_output(decoder.spec(), output.sample_rate, output.channels)?;
+        let frames = ms
+            .saturating_mul(u64::from(output.sample_rate))
+            .div_ceil(1000);
+        self.output = Some(output);
+        self.atomics.clear_flush();
+        self.atomics.set_played_frames(frames);
+        self.decoder = Some(decoder);
+        self.converter = Some(converter);
+        self.raw_buf.clear();
+        self.pcm_buf.clear();
+        self.pcm_offset = 0;
+        self.decoder_eof = false;
+        self.seeked_to_end = false;
+        self.restored_seek = None;
+        Ok(())
+    }
+
     fn open_current_track(&mut self, initial_seek_ms: u64) {
         let Some(track) = self.queue.current().cloned() else {
             self.stop_playback(true);
@@ -1209,7 +1297,11 @@ impl AudioWorker {
 
         // Garante dispositivo de saída aberto (reaproveita stream já ativo quando possível).
         if self.output.is_none() {
-            match AudioOutput::open(spec.sample_rate, Arc::clone(&self.atomics)) {
+            match AudioOutput::open(
+                spec.sample_rate,
+                Arc::clone(&self.atomics),
+                self.selected.as_deref(),
+            ) {
                 Ok(out) => self.output = Some(out),
                 Err(err) => {
                     warn!(error = %err, "falha ao inicializar saída cpal");
@@ -1535,6 +1627,17 @@ impl AudioWorker {
             .as_ref()
             .map(|o| o.sample_rate)
             .unwrap_or(44_100);
+        guard.output_status = Arc::new(OutputStatus {
+            selected: self.selected.clone(),
+            active: self.output.as_ref().map(|o| o.device.clone()),
+            rate: self.output.as_ref().map_or(0, |o| o.sample_rate),
+            channels: self.output.as_ref().map_or(0, |o| o.channels),
+            sample_type: self
+                .output
+                .as_ref()
+                .map(|o| o.sample_type.clone())
+                .unwrap_or_default(),
+        });
         guard.shuffle = self.queue.shuffled;
         guard.repeat_mode = self.queue.repeat_mode();
     }
@@ -1893,5 +1996,61 @@ mod tests {
         ));
         worker.handle_command(PlayerCommand::SeekMs(0));
         assert_eq!(worker.restored_seek, Some(0));
+    }
+
+    #[test]
+    fn troca_de_saida_mantem_ponto_pausa_e_contagem() {
+        let tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        crate::audio::decoder::tests::write_wav(tmp.path(), 48000, 12.);
+        for state in [
+            PlaybackStatus::Playing,
+            PlaybackStatus::Paused,
+            PlaybackStatus::Stopped,
+        ] {
+            let clock = Arc::new(SharedAudioAtomics::new(0.4));
+            let (events, rx) = mailbox::channel();
+            let mut worker =
+                AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
+            let mut t = track(5, "a");
+            t.path = tmp.path().to_owned();
+            t.duration_ms = 12000;
+            worker.queue = PlaybackQueue::single(t, 4, 9);
+            worker.queue.set_repeat_mode(RepeatMode::One);
+            worker.status = state;
+            if state != PlaybackStatus::Stopped {
+                worker.output = Some(AudioOutput::simulated().0);
+                worker.decoder = Some(AudioDecoder::open(tmp.path(), 0).unwrap());
+                clock.set_played_frames(480000);
+            }
+            worker
+                .switch_output(Some("fone".into()), |_, _, id| {
+                    assert_eq!(id, Some("fone"));
+                    let mut d = AudioOutput::simulated().0;
+                    d.sample_rate = 44100;
+                    Ok(d)
+                })
+                .unwrap();
+            assert_eq!(worker.status, state);
+            assert_eq!(worker.queue.current_index(), Some(4));
+            assert_eq!(worker.queue.repeat_mode(), RepeatMode::One);
+            assert_eq!(clock.volume(), 0.4);
+            if state != PlaybackStatus::Stopped {
+                assert_eq!(clock.played_frames(), 441000);
+                assert_eq!(clock.is_paused(), state == PlaybackStatus::Paused);
+                assert!(
+                    worker
+                        .switch_output(Some("sumiu".into()), |_, _, _| Err(SpotibeeError::Offline(
+                            "USB".into()
+                        )))
+                        .is_err()
+                );
+                assert!(clock.is_paused());
+                assert_eq!(worker.current_position_ms(), 10000);
+            }
+            assert_eq!(worker.selected.as_deref(), Some("fone"));
+            while let Ok(ev) = rx.try_recv() {
+                assert!(!matches!(ev, PlayerEvent::TrackChanged { .. }));
+            }
+        }
     }
 }

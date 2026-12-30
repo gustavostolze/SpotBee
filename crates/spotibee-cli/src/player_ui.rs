@@ -34,6 +34,29 @@ impl Drop for RawModeGuard {
     }
 }
 
+pub fn list_outputs() -> Result<()> {
+    let outputs = PlayerController::output_devices()?;
+    anyhow::ensure!(!outputs.is_empty(), "Nenhuma saída disponível");
+    for d in outputs {
+        println!(
+            "{}  {}{}",
+            d.id,
+            d.name,
+            if d.system_default { " (padrão)" } else { "" }
+        );
+        if d.formats.is_empty() {
+            println!("  Sem configuração compatível disponível");
+        }
+        for f in d.formats {
+            println!(
+                "  {} · {} canal(is) · {}–{} Hz",
+                f.sample_type, f.channels, f.min_rate, f.max_rate
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Executa o loop interativo leve do player no terminal (sem framework TUI).
 pub fn run_player_loop(
     queue: &SessionQueue,
@@ -45,10 +68,12 @@ pub fn run_player_loop(
 
     if is_tty {
         println!(
-            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [q] Sair\r"
+            "Controles: [Space] Pausar  [←/→] ±5s  [+/-] Volume  [0] Reiniciar  [n/p] Faixa  [r] Repeat  [o] Saída  [d] Padrão  [q] Sair\r"
         );
     }
 
+    let mut choosing = None::<Vec<spotibee_core::OutputDevice>>;
+    let mut digits = String::new();
     let mut last_rendered = String::new();
     let mut started = false;
     let mut exit_requested = false;
@@ -97,7 +122,14 @@ pub fn run_player_loop(
 
         let snap = controller.snapshot();
         if is_tty {
-            let line = render_status_line(&snap);
+            let mut line = render_status_line(&snap);
+            let status = controller.output_status();
+            if let Some(active) = &status.active {
+                line.push_str(&format!(
+                    " · {} [{}] {} Hz {}",
+                    active.name, active.id, status.rate, status.sample_type
+                ));
+            }
             if line != last_rendered {
                 let _ = write!(io::stdout(), "\r{line}\x1b[K");
                 let _ = io::stdout().flush();
@@ -109,7 +141,43 @@ pub fn run_player_loop(
             if let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
             {
+                if let Some(devices) = &choosing {
+                    match key.code {
+                        KeyCode::Char(c) if c.is_ascii_digit() && digits.len() < 6 => {
+                            digits.push(c)
+                        }
+                        KeyCode::Backspace => {
+                            digits.pop();
+                        }
+                        KeyCode::Enter => {
+                            if let Some(device) = digits
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|n| n.checked_sub(1))
+                                .and_then(|i| devices.get(i))
+                            {
+                                controller.select_output(Some(&device.id))?;
+                            }
+                            choosing = None;
+                        }
+                        KeyCode::Esc => choosing = None,
+                        _ => {}
+                    }
+                    println!("\rSaída escolhida {}\r", digits);
+                    last_rendered.clear();
+                    continue;
+                }
                 match key.code {
+                    KeyCode::Char('d') => controller.select_output(None)?,
+                    KeyCode::Char('o') => {
+                        let devices = PlayerController::output_devices()?;
+                        for (i, d) in devices.iter().enumerate() {
+                            println!("\r{}  {} [{}]\r", i + 1, d.name, d.id);
+                        }
+                        println!("\rDigite o número e Enter ou Esc para cancelar\r");
+                        digits.clear();
+                        choosing = Some(devices);
+                    }
                     KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
                         exit_requested = true;
                     }

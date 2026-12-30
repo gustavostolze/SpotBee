@@ -1,5 +1,6 @@
 pub mod controller;
 pub mod decoder;
+pub(super) mod devices;
 mod mailbox;
 pub mod output;
 pub mod resampler;

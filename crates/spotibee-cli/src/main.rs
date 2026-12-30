@@ -59,6 +59,8 @@ enum MoveAction {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Lista saídas de áudio, identificadores e formatos disponíveis.
+    Outputs,
     /// Verifica, recupera ou limpa cópias regeneráveis de capas.
     Covers { action: Covers },
     /// Controla assinaturas completas em segundo plano.
@@ -112,6 +114,9 @@ enum Commands {
         /// Volume inicial em porcentagem (0..=150).
         #[arg(long)]
         volume: Option<u8>,
+        /// Identificador de outputs ou default para usar o padrão do sistema.
+        #[arg(long)]
+        output: Option<String>,
     },
     /// Gerencia playlists locais (referências sem duplicar arquivos no disco).
     Playlist {
@@ -124,6 +129,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     init_tracing(cli.verbose);
 
+    if matches!(cli.command, Commands::Outputs) {
+        return player_ui::list_outputs();
+    }
     let config = match cli.data_dir {
         Some(dir) => AppConfig::from_base_dir(dir),
         None => AppConfig::from_system_dirs()?,
@@ -132,6 +140,7 @@ fn main() -> Result<()> {
     let mut library = LibraryService::open(&config)?;
 
     match cli.command {
+        Commands::Outputs => player_ui::list_outputs(),
         Commands::Covers { action } => {
             use spotibee_core::CoverMaintenance as M;
             let operation = match action {
@@ -215,7 +224,14 @@ fn main() -> Result<()> {
             target,
             playlist,
             volume,
-        } => commands::play::run(library, &target, playlist.as_deref(), volume),
+            output,
+        } => commands::play::run(
+            library,
+            &target,
+            playlist.as_deref(),
+            volume,
+            output.as_deref(),
+        ),
         Commands::Playlist { action } => commands::playlist::run(&library, action),
     }
 }

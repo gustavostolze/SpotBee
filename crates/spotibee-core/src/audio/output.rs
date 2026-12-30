@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use super::devices;
+use crate::OutputDevice;
+use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 use tracing::debug;
@@ -139,6 +141,8 @@ impl SharedAudioAtomics {
 /// Saída de áudio ativa baseada em `cpal` alimentada por um ring buffer lock-free `rtrb`.
 pub struct AudioOutput {
     _stream: Option<Stream>,
+    pub(super) device: OutputDevice,
+    pub(super) sample_type: String,
     pub producer: Producer<f32>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -153,6 +157,13 @@ impl AudioOutput {
         (
             Self {
                 _stream: None,
+                device: OutputDevice {
+                    id: "test".into(),
+                    name: "Teste".into(),
+                    system_default: false,
+                    formats: Vec::new(),
+                },
+                sample_type: "f32".into(),
                 producer,
                 sample_rate: 48000,
                 channels: 2,
@@ -162,15 +173,14 @@ impl AudioOutput {
         )
     }
 
-    /// Abre o dispositivo padrão do SO e inicia o stream de saída.
-    pub fn open(preferred_sample_rate: u32, atomics: Arc<SharedAudioAtomics>) -> Result<Self> {
-        let host = cpal::default_host();
-        let device = host.default_output_device().ok_or_else(|| {
-            SpotibeeError::Audio("nenhum dispositivo de saída de áudio encontrado".to_string())
-        })?;
-
-        let (stream_config, sample_format) = select_output_config(&device, preferred_sample_rate)?;
-        let sample_rate = stream_config.sample_rate.0;
+    pub(super) fn open(
+        preferred_sample_rate: u32,
+        atomics: Arc<SharedAudioAtomics>,
+        selected: Option<&str>,
+    ) -> Result<Self> {
+        let (device, info) = devices::resolve(selected)?;
+        let (stream_config, sample_format) = devices::config(&info.formats, preferred_sample_rate)?;
+        let sample_rate = stream_config.sample_rate;
         let channels = stream_config.channels;
 
         // Buffer de ~0.5 segundo (~192 KiB em 48 kHz estéreo): baixo uso de RAM e alta tolerância a jitter.
@@ -202,56 +212,14 @@ impl AudioOutput {
 
         Ok(Self {
             _stream: Some(stream),
+            device: info,
+            sample_type: sample_format.to_string(),
             producer,
             sample_rate,
             channels,
             capacity,
         })
     }
-}
-
-fn select_output_config(
-    device: &cpal::Device,
-    preferred_sample_rate: u32,
-) -> Result<(StreamConfig, SampleFormat)> {
-    let default_cfg = device.default_output_config().map_err(|err| {
-        SpotibeeError::Audio(format!(
-            "falha ao obter configuração padrão de saída: {err}"
-        ))
-    })?;
-
-    if let Ok(ranges) = device.supported_output_configs() {
-        let mut best: Option<(StreamConfig, SampleFormat)> = None;
-        for range in ranges {
-            let fmt = range.sample_format();
-            if !matches!(
-                fmt,
-                SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
-            ) {
-                continue;
-            }
-            if range.channels() == 2
-                && range.min_sample_rate().0 <= preferred_sample_rate
-                && range.max_sample_rate().0 >= preferred_sample_rate
-            {
-                let cfg = range
-                    .with_sample_rate(cpal::SampleRate(preferred_sample_rate))
-                    .config();
-                if fmt == SampleFormat::F32 {
-                    return Ok((cfg, fmt));
-                }
-                if best.is_none() {
-                    best = Some((cfg, fmt));
-                }
-            }
-        }
-        if let Some(found) = best {
-            return Ok(found);
-        }
-    }
-
-    let fmt = default_cfg.sample_format();
-    Ok((default_cfg.config(), fmt))
 }
 
 fn build_stream<T>(

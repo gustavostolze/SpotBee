@@ -266,6 +266,24 @@ impl AudioDecoder {
         Ok(DecodeOutcome::Pending)
     }
 
+    pub(super) fn seek_exact_ms(&mut self, ms: u64) -> Result<()> {
+        let actual = self.seek_ms(ms)?;
+        if actual < ms {
+            let rate = u64::from(self.spec.sample_rate);
+            if self
+                .time_base
+                .is_some_and(|tb| u64::from(tb.denom) == u64::from(tb.numer) * rate)
+            {
+                self.discard_until = Some(ms.saturating_mul(rate) / 1000);
+            } else {
+                return Err(SpotibeeError::Audio(
+                    "base de tempo incompatível com a troca precisa de saída".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Reposiciona o fluxo para `target_ms` e retorna a posição real alcançada em milissegundos.
     pub fn seek_ms(&mut self, target_ms: u64) -> Result<u64> {
         let clamped_ms = if self.spec.duration_ms > 0 {
