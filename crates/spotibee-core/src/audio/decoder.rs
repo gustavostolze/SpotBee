@@ -158,6 +158,15 @@ impl AudioDecoder {
 
     /// Decodifica o próximo pacote válido e acrescenta amostras `f32` interleaved em `out`.
     pub fn decode_next(&mut self, out: &mut Vec<f32>) -> Result<DecodeOutcome> {
+        self.decode_bounded(out, usize::MAX, usize::MAX)
+    }
+
+    pub(super) fn decode_bounded(
+        &mut self,
+        out: &mut Vec<f32>,
+        max_frames: usize,
+        max_samples: usize,
+    ) -> Result<DecodeOutcome> {
         // Cada rodada tem trabalho finito, inclusive durante a preparação MP3.
         for _ in 0..64 {
             let packet = match self.format.next_packet() {
@@ -207,6 +216,14 @@ impl AudioDecoder {
                     self.spec.channels =
                         u16::try_from(signal_spec.channels.count()).unwrap_or(self.spec.channels);
 
+                    let channels = signal_spec.channels.count();
+                    if channels == 0
+                        || decoded.capacity().saturating_mul(channels) > max_samples
+                        || out.len().saturating_add(frames.saturating_mul(channels))
+                            > max_samples.min(max_frames.saturating_mul(channels))
+                    {
+                        return Err(SpotibeeError::Audio("pacote excede reserva PCM".into()));
+                    }
                     let needs_new_buf = self
                         .sample_buf
                         .as_ref()

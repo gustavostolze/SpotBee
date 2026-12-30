@@ -1,3 +1,5 @@
+mod boundary;
+use boundary::{Gate, Input, rings};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -154,6 +156,8 @@ pub struct AudioOutput {
     enabled: Arc<AtomicBool>,
     pub(super) device: OutputDevice,
     pub(super) sample_type: String,
+    gate: Arc<Gate>,
+    spare: Producer<f32>,
     pub producer: Producer<f32>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -162,9 +166,9 @@ pub struct AudioOutput {
 
 impl AudioOutput {
     #[cfg(test)]
-    pub(super) fn simulated() -> (Self, Consumer<f32>) {
+    pub(super) fn simulated() -> (Self, Input) {
         let capacity = 48000;
-        let (producer, rx) = RingBuffer::new(capacity);
+        let (producer, spare, gate, rx) = rings(capacity);
         (
             Self {
                 _stream: None,
@@ -179,6 +183,8 @@ impl AudioOutput {
                 },
                 sample_type: "f32".into(),
                 producer,
+                spare,
+                gate,
                 sample_rate: 48000,
                 channels: 2,
                 capacity,
@@ -211,7 +217,7 @@ impl AudioOutput {
 
         // Buffer de ~0.5 segundo (~192 KiB em 48 kHz estéreo): baixo uso de RAM e alta tolerância a jitter.
         let capacity = (sample_rate as usize * usize::from(channels) / 2).max(4096);
-        let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+        let (producer, spare, gate, consumer) = rings(capacity);
 
         let fault = Arc::new(AtomicBool::new(false));
         let enabled = Arc::new(AtomicBool::new(false));
@@ -266,6 +272,8 @@ impl AudioOutput {
             device: info,
             sample_type: sample_format.to_string(),
             producer,
+            spare,
+            gate,
             sample_rate,
             channels,
             capacity,
@@ -276,7 +284,7 @@ impl AudioOutput {
 fn build_stream<T>(
     device: &cpal::Device,
     config: &StreamConfig,
-    mut consumer: Consumer<f32>,
+    mut consumer: Input,
     atomics: Arc<SharedAudioAtomics>,
     fault: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
@@ -315,7 +323,7 @@ where
 #[inline]
 pub(super) fn write_audio_callback<T>(
     output: &mut [T],
-    consumer: &mut Consumer<f32>,
+    consumer: &mut Input,
     atomics: &SharedAudioAtomics,
     channels: usize,
 ) where
@@ -325,17 +333,13 @@ pub(super) fn write_audio_callback<T>(
     let silence = T::from_sample(0.0f32);
 
     if atomics.is_flushing() {
-        let available = consumer.slots();
-        if available > 0
-            && let Ok(chunk) = consumer.read_chunk(available)
-        {
-            chunk.commit_all();
-        }
+        consumer.flush();
         output.fill(silence);
         atomics.clear_flush();
         return;
     }
 
+    consumer.discard();
     if atomics.is_paused() || atomics.cancelled() {
         output.fill(silence);
         return;
@@ -343,37 +347,32 @@ pub(super) fn write_audio_callback<T>(
 
     let volume = atomics.volume();
     let needed = output.len();
-    let frames = consumer.slots().min(needed) / channels;
-    let available = frames * channels;
-
     let mut written = 0usize;
-    if available > 0
-        && let Ok(chunk) = consumer.read_chunk(available)
-    {
-        let (first, second) = chunk.as_slices();
-        for &sample in first {
-            let scaled = (sample * volume).clamp(-1.0, 1.0);
-            output[written] = T::from_sample(scaled);
-            written += 1;
+    for _ in 0..2 {
+        let frames = consumer.active.slots().min(needed - written) / channels;
+        if frames > 0
+            && let Ok(chunk) = consumer.active.read_chunk(frames * channels)
+        {
+            let (first, second) = chunk.as_slices();
+            for samples in [first, second] {
+                for &sample in samples {
+                    output[written] = T::from_sample((sample * volume).clamp(-1., 1.));
+                    written += 1;
+                }
+            }
+            chunk.commit_all();
+            atomics.started.store(true, Ordering::Relaxed);
+            atomics
+                .media_frames
+                .fetch_add(frames as u64, Ordering::Release);
+            consumer.delivered(frames, atomics);
         }
-        for &sample in second {
-            let scaled = (sample * volume).clamp(-1.0, 1.0);
-            output[written] = T::from_sample(scaled);
-            written += 1;
+        if needed - written < channels || !consumer.reserve(atomics) {
+            break;
         }
-        chunk.commit_all();
     }
-
     if written < needed {
         output[written..].fill(silence);
-    }
-
-    if written > 0 {
-        atomics.started.store(true, Ordering::Relaxed);
-        atomics
-            .media_frames
-            .fetch_add(frames as u64, Ordering::Relaxed);
-        atomics.add_played_frames(frames as u64);
     }
     if written < needed
         && needed - written >= channels
@@ -394,7 +393,7 @@ mod tests {
 
     #[test]
     fn aguarda_frame_estereo_completo() {
-        let (mut tx, mut rx) = RingBuffer::new(5);
+        let (mut tx, _, _, mut rx) = rings(5);
         let clock = SharedAudioAtomics::new(1.);
         let mut data = [0f32; 2];
         tx.push(0.5).unwrap();
@@ -408,7 +407,7 @@ mod tests {
 
     #[test]
     fn carga_nominal_48khz() {
-        let (mut tx, mut rx) = RingBuffer::new(2048);
+        let (mut tx, _, _, mut rx) = rings(2048);
         let clock = SharedAudioAtomics::new(0.5);
         let mut data = [0f32; 960];
         let start = std::time::Instant::now();
@@ -436,7 +435,7 @@ mod simulation {
     struct Bench {
         clock: SharedAudioAtomics,
         tx: Producer<f32>,
-        rx: Consumer<f32>,
+        rx: Input,
         channels: usize,
         now: Duration,
         first: Option<Duration>,
@@ -444,7 +443,7 @@ mod simulation {
 
     impl Bench {
         fn new(channels: usize) -> Self {
-            let (tx, rx) = RingBuffer::new(512 * channels + 1);
+            let (tx, _, _, rx) = rings(512 * channels + 1);
             Self {
                 clock: SharedAudioAtomics::new(1.),
                 tx,
@@ -501,7 +500,7 @@ mod simulation {
         b.clock.request_flush();
         b.tick::<T>(128);
         assert!(!b.clock.is_flushing());
-        assert_eq!(b.rx.slots(), 0);
+        assert_eq!(b.rx.active.slots(), 0);
         assert_eq!(b.clock.played_frames(), 512);
         b.clock.set_volume(0.5);
         b.feed(384, -0.5);
@@ -547,5 +546,47 @@ mod simulation {
         assert_eq!(b.tick::<i16>(1), [i16::MIN, i16::MAX]);
         assert_eq!(b.tick::<u16>(1), [0, u16::MAX]);
         assert_eq!(b.tick::<f32>(1), [-1., 1.]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn reserva_decide_ordem_apenas_ao_consumir_primeiro_trecho_dependente() {
+        for cancel in [false, true] {
+            let (mut out, mut input) = AudioOutput::simulated();
+            let clock = SharedAudioAtomics::new(1.);
+            out.producer.push(0.5).unwrap();
+            out.producer.push(0.5).unwrap();
+            assert!(out.stage(&[0.25; 8], 1, false));
+            let mut frame = [0.; 2];
+            write_audio_callback(&mut frame, &mut input, &clock, 2);
+            assert_eq!(frame, [0.5; 2]);
+            assert!(!out.reserved());
+            if cancel {
+                assert!(out.revoke());
+                write_audio_callback(&mut frame, &mut input, &clock, 2);
+                assert_eq!(frame, [0.; 2]);
+                assert!(!out.reserved());
+                assert!(out.stage(&[0.75; 8], 1, false));
+            }
+            write_audio_callback(&mut frame, &mut input, &clock, 2);
+            assert!(out.reserved());
+            assert!(!out.revoke());
+            assert!(!out.commit());
+            assert_eq!(clock.played_frames(), 2);
+            assert_eq!(frame, [if cancel { 0.75 } else { 0.25 }; 2]);
+            clock.set_paused(true);
+            write_audio_callback(&mut frame, &mut input, &clock, 2);
+            assert!(!out.commit());
+            clock.set_paused(false);
+            write_audio_callback(&mut frame, &mut input, &clock, 2);
+            assert!(out.commit());
+            assert_eq!(clock.played_frames(), 1);
+            assert_eq!(out.producer.slots(), out.capacity - 4);
+        }
     }
 }

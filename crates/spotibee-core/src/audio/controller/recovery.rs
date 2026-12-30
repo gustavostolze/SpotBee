@@ -126,6 +126,7 @@ impl AudioWorker {
         }
         self.atomics.set_paused(true);
         out.disable();
+        self.preparation.cancel();
         self.atomics.invalidate_play();
         let ms = self.current_position_ms();
         let incident = Recovery::new(out, ms, now);

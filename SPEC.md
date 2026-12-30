@@ -522,3 +522,9 @@ WASAPI expõe ID do endpoint. No ALSA, apenas hw:CARD= e plughw:CARD= são eleg�
 ### 3.2.1 · Previsão de avanço natural
 
 `PlayerController::preview_next` devolve um receptor com a ocorrência prevista ou ausência de próxima. A resposta identifica sessão, revisão, origem, destino, repetição e semente prevista. Uma navegação pendente pode retornar `Busy`. A consulta compartilha a decisão do avanço real e mantém a sequência capturada. Só o avanço aplica histórico, remoção de inserções e novo ciclo. A CLI consulta no máximo uma ocorrência adicional fora da página.
+
+### 3.2.2 · Preparação revogável
+
+Depois de abastecer A, antecipar até quatro pacotes de B em uma única tarefa por controlador. Limites de 16.384 frames e 256 KiB de amostras f32 preparadas, além do decoder e dos anéis. A antecedência soma a reserva ao quádruplo do tempo de abertura anterior, limitado a 1–10 s. Duração desconhecida permite antecipação imediata. A consulta final confere a ocorrência completa. Tamanho, mtime, hash das extremidades e, em Unix, identidade e ctime protegem a janela de leitura. Este controle não estabelece equivalência de conteúdo para movimentações de catálogo.
+
+Uma tarefa bloqueada conserva sua vaga até retornar. Troca de sessão ou saída, edição, salto e parada descartam resultados antigos. Uma falha antecipada fica privada até resolução normal. Cada stream dispõe de dois anéis fixos rtrb. No callback, cancelamento e reserva disputam o mesmo estado atômico. O primeiro trecho dependente pode anteceder o marco de B por causa do filtro. A entrega contínua pelo controlador e a confirmação pelos clientes seguem nas duas entregas seguintes.

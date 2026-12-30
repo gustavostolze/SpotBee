@@ -1,3 +1,6 @@
+mod preparation;
+#[cfg(test)]
+mod preparation_tests;
 mod preview;
 mod recovery;
 
@@ -784,6 +787,7 @@ struct AudioWorker {
     recovery: Option<recovery::Recovery>,
     watchdog: recovery::Watchdog,
     opening: Arc<std::sync::atomic::AtomicBool>,
+    preparation: preparation::Preparation,
     decoder: Option<AudioDecoder>,
     converter: Option<PcmConverter>,
 
@@ -820,6 +824,7 @@ impl AudioWorker {
             recovery: None,
             watchdog: Default::default(),
             opening: Arc::default(),
+            preparation: Default::default(),
             decoder: None,
             converter: None,
             raw_buf: Vec::with_capacity(8192),
@@ -947,6 +952,18 @@ impl AudioWorker {
                 | PlayerCommand::SetRepeatMode(_)
         ) {
             self.revision = self.revision.wrapping_add(1);
+            self.preparation.cancel();
+        }
+        if matches!(
+            cmd,
+            PlayerCommand::SelectOutput(_)
+                | PlayerCommand::Edited(..)
+                | PlayerCommand::SeekMs(_)
+                | PlayerCommand::SeekRelativeMs(_)
+                | PlayerCommand::Next
+                | PlayerCommand::Previous
+        ) {
+            self.preparation.cancel();
         }
         match cmd {
             PlayerCommand::Preview(reply) => self.preview(reply),
@@ -1379,7 +1396,22 @@ impl AudioWorker {
             return;
         };
 
-        let mut decoder = match AudioDecoder::open(&track.path, track.duration_ms) {
+        let prepared = self.preparation.take().filter(|p| {
+            initial_seek_ms == 0
+                && p.target.session == self.session_id
+                && p.target.track == track
+                && self.queue.current_index() == Some(p.target.index)
+                && p.target.active_id == self.queue.active_id
+        });
+        let mut initial = None;
+        let opened = match prepared {
+            Some(p) => {
+                initial = Some((p.samples, p.end));
+                Ok(p.decoder)
+            }
+            None => AudioDecoder::open(&track.path, track.duration_ms),
+        };
+        let mut decoder = match opened {
             Ok(d) => d,
             Err(err) => {
                 warn!(path=%track.path.display(),error=%err,"falha ao abrir faixa");
@@ -1415,7 +1447,7 @@ impl AudioWorker {
             None => return,
         };
 
-        let converter = match PcmConverter::for_output(spec, out_rate, out_channels) {
+        let mut converter = match PcmConverter::for_output(spec, out_rate, out_channels) {
             Ok(c) => c,
             Err(err) => return self.change_track(Err(err)),
         };
@@ -1430,6 +1462,14 @@ impl AudioWorker {
         self.pcm_offset = 0;
         self.decoder_eof = false;
 
+        if let Some((samples, end)) = initial {
+            converter.process(&samples, &mut self.pcm_buf);
+            if end {
+                converter.finish(&mut self.pcm_buf);
+                self.decoder_eof = true;
+                self.atomics.drain();
+            }
+        }
         let actual_ms = if initial_seek_ms > 0 {
             match decoder.seek_ms(initial_seek_ms) {
                 Ok(actual) => actual,
@@ -1547,6 +1587,7 @@ impl AudioWorker {
     }
 
     fn pump_audio(&mut self) {
+        self.prepare_next();
         // 1. Se há amostras PCM pendentes, empurra para o ring buffer lock-free.
         if self.pcm_offset < self.pcm_buf.len() {
             let pushed = self.push_pending_to_ring();
@@ -1668,6 +1709,7 @@ impl AudioWorker {
     }
 
     fn stop_playback(&mut self, notify_ended: bool) {
+        self.preparation.cancel();
         self.recovery = None;
         self.watchdog = Default::default();
         self.atomics.set_paused(true);
