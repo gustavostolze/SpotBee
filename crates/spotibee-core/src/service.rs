@@ -1,5 +1,6 @@
 pub(crate) mod batch;
 pub mod covers;
+pub(crate) mod gain;
 mod home;
 pub mod session;
 pub mod verification;

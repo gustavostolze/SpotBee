@@ -274,10 +274,9 @@ fn extract_replay_gain(tag: &Tag) -> ReplayGain {
 fn parse_rg_db(raw: Option<&str>) -> Option<f64> {
     let s = raw?.trim();
     let cleaned = s
-        .trim_end_matches("dB")
-        .trim_end_matches("db")
-        .trim_end_matches("DB")
-        .trim();
+        .split_at_checked(s.len().saturating_sub(2))
+        .filter(|(_, unit)| unit.eq_ignore_ascii_case("db"))
+        .map_or(s, |(n, _)| n.trim_end());
     parse_gain_value(cleaned, false)
 }
 
@@ -286,10 +285,13 @@ fn parse_rg_peak(raw: Option<&str>) -> Option<f64> {
 }
 
 fn parse_gain_value(value: &str, peak: bool) -> Option<f64> {
-    let number = value
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite() && (!peak || *n > 0.));
+    let number = value.parse::<f64>().ok().filter(|&n| {
+        if peak {
+            crate::audio::gain::valid_peak(n)
+        } else {
+            crate::audio::gain::valid_db(n)
+        }
+    });
     if number.is_none() {
         tracing::debug!(peak, "valor ReplayGain ausente ou inválido");
     }
@@ -376,5 +378,22 @@ mod tests {
             assert_eq!(parse_rg_peak(Some(value)), None);
         }
         assert_eq!(parse_rg_db(Some("-4.0 dB")), Some(-4.));
+    }
+
+    #[test]
+    fn replaygain_exige_sufixo_unico_e_fator_representavel() {
+        for raw in [
+            "1dBdB",
+            "1dbdB",
+            "1 dB +1",
+            "",
+            "-10000 dB",
+            "+999 dB",
+            "-1e107",
+        ] {
+            assert_eq!(parse_rg_db(Some(raw)), None, "{raw}");
+        }
+        assert_eq!(parse_rg_db(Some("  +0 Db ")), Some(0.));
+        assert_eq!(parse_rg_peak(Some("1.2")), Some(1.2));
     }
 }

@@ -771,12 +771,7 @@ pub fn get_track_detail(conn: &Connection, track_id: i64) -> Result<Option<Track
                         bitrate_kbps: row.get(18)?,
                         codec: row.get(19)?,
                     },
-                    replay_gain: ReplayGain {
-                        track_gain_db: row.get(20)?,
-                        album_gain_db: row.get(21)?,
-                        track_peak: row.get(22)?,
-                        album_peak: row.get(23)?,
-                    },
+                    replay_gain: crate::service::gain::fields(row,20)?.validated(),
                     play_count: u64::try_from(row.get::<_, i64>(24)?.max(0)).unwrap_or(0),
                     rating: row
                         .get::<_, Option<i64>>(25)?

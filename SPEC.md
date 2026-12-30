@@ -540,3 +540,9 @@ O decoder delega os recortes indicados de MP3 e Vorbis ao Symphonia 0.5.5. Para 
 `TrackChanged` contém `PlaybackStart` com sessão, índice, ocorrência quando disponível e número de execução no controlador. O primeiro frame de mídia entregue confirma inclusive silêncio e volume zero. O leitor da fila desktop grava histórico e contagem em ordem, separado da renderização. A CLI grava pelo cliente e ambos usam `StartCursor` com memória constante. Repetir conta novamente, pausar e retomar preserva a execução. Eventos atrasados não comandam a navegação. Uma falha de persistência é sinalizada. Não há garantia de recuperação de eventos após término abrupto.
 
 `freeze_at_exit` congela a entrega antes de obter a posição. A migração 0015 registra a espera por uma próxima ocorrência por cliente, vinculada à identidade anterior. Uma retomada explícita resolve o avanço pendente. O desktop reabre em pausa e verifica índice e ocorrência ao salvar. Inserções após a reserva de uma sucessora adjacente conservam a ordem B → C mesmo se o filtro ainda entregar a cauda de A. A janela recolhida à bandeja continua com o player ativo.
+
+### 3.3.1 · Escolha de ReplayGain
+
+`LibraryService::replay_gain` consulta só os quatro campos da faixa pelo ID. Desligado é o padrão e dispensa consulta. Faixa só aceita ganho individual. Álbum prioriza o ganho comum, inclusive zero, e tenta a faixa quando necessário. A escolha distingue dados ausentes, inválidos e consulta indisponível. Sem ganho, um pico isolado não inicia a correção.
+
+Aceitar valores finitos e sufixo dB opcional, uma vez e sem diferenciar caixa. O fator linear precisa permanecer positivo e finito em f32. O pico deve ser positivo, finito e ter recíproco diferente de zero em f32. Preservar valores acima de 1. Nenhuma análise em massa ou escrita no arquivo.
