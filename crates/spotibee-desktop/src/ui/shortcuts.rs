@@ -31,6 +31,37 @@ fn key_action(key: Key, modifiers: Modifiers) -> Option<Action> {
     }
 }
 
+pub(super) fn fullscreen(ctx: &Context) {
+    let command = ctx.input_mut(|i| {
+        if !i.focused {
+            return None;
+        }
+        let active = i.viewport().fullscreen.unwrap_or(false);
+        if i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::F11,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                    ..
+                }
+            )
+        }) && i.consume_key(Modifiers::NONE, Key::F11)
+        {
+            Some(!active)
+        } else if active && i.consume_key(Modifiers::NONE, Key::Escape) {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    if let Some(enabled) = command {
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(enabled));
+    }
+}
+
 pub(super) fn overlay_open(ctx: &Context) -> bool {
     ctx.any_popup_open() || Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some())
 }
@@ -340,6 +371,37 @@ mod tests {
         RawInput {
             events,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tela_cheia_respeita_estado_da_janela_e_modificadores() {
+        for (active, key, modifiers, expected) in [
+            (false, F11, Modifiers::NONE, Some(true)),
+            (true, F11, Modifiers::NONE, Some(false)),
+            (true, Escape, Modifiers::NONE, Some(false)),
+            (false, Escape, Modifiers::NONE, None),
+            (false, F11, Modifiers::CTRL, None),
+        ] {
+            let ctx = Context::default();
+            let mut raw = input(vec![press(key, modifiers)]);
+            raw.viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .fullscreen = Some(active);
+            let output = ctx.run_ui(raw, |ui| fullscreen(ui.ctx()));
+            let state = output.viewport_output[&ViewportId::ROOT]
+                .commands
+                .iter()
+                .find_map(|command| {
+                    if let ViewportCommand::Fullscreen(value) = command {
+                        Some(*value)
+                    } else {
+                        None
+                    }
+                });
+            assert_eq!(state, expected);
+            output.drop_without_applying_deltas();
         }
     }
 

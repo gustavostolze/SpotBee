@@ -11,6 +11,7 @@ pub struct RootStatus {
     pub id: i64,
     pub path: PathBuf,
     pub enabled: bool,
+    pub last_scan_local: Option<String>,
     pub active: bool,
     pub pending: bool,
     pub paths: usize,
@@ -56,7 +57,7 @@ pub(crate) fn ensure_owner(conn: &Connection, path: &Path) -> Result<()> {
 impl LibraryService {
     pub fn root_statuses(&self) -> Result<Vec<RootStatus>> {
         let mut stmt = self.db.conn().prepare(
-            "SELECT r.id,r.path,w.root_id IS NOT NULL
+            "SELECT r.id,r.path,w.root_id IS NOT NULL,strftime('%d/%m/%Y %H:%M',r.last_scan_at,'unixepoch','localtime')
             FROM library_roots r LEFT JOIN watched_roots w ON w.root_id=r.id ORDER BY r.id",
         )?;
         let mut roots = stmt
@@ -65,6 +66,7 @@ impl LibraryService {
                     id: r.get(0)?,
                     path: PathBuf::from(r.get::<_, String>(1)?),
                     enabled: r.get(2)?,
+                    last_scan_local: r.get(3)?,
                     ..Default::default()
                 })
             })?

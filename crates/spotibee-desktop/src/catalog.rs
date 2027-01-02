@@ -5,15 +5,47 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context};
 use spotibee_core::{
-    AppConfig, AudioClient, Collection, Directory, Entry, GainMode, LibraryService, LibraryTrack,
-    Result, SortKey, TrackDetail, TrackOrder,
+    AppConfig, AudioClient, Collection, Directory, Entry, EqCurve, GainMode, LibraryService,
+    LibraryTrack, PresetKey, Result, SortKey, TrackDetail, TrackOrder,
 };
 
 use crate::playlists::{Lists, Task, Update};
 
 const PAGE: usize = 256;
 
+pub(crate) enum PresetEdit {
+    Create(String, EqCurve),
+    Rename(PresetKey, String),
+    Duplicate(PresetKey, String),
+    Save(PresetKey),
+    Delete(PresetKey),
+}
+
+impl PresetEdit {
+    pub(crate) fn run(self, lib: &LibraryService) -> spotibee_core::Result<Option<PresetKey>> {
+        Ok(Some(
+            match self {
+                Self::Create(name, curve) => lib.create_preset(&name, curve)?,
+                Self::Rename(key, name) => lib.rename_preset(key, &name)?,
+                Self::Duplicate(key, name) => lib.duplicate_preset(key, &name)?,
+                Self::Save(key) => lib.save_preset(AudioClient::Desktop, key)?,
+                Self::Delete(key) => {
+                    lib.delete_preset(key)?;
+                    return Ok(None);
+                }
+            }
+            .key,
+        ))
+    }
+}
+
 enum Request {
+    Sidebar(u64, usize),
+    Covers(u64, i64),
+    Smart(crate::smart::Task),
+    Devices,
+    Preset(PresetEdit),
+    Options(bool, usize),
     Revision,
     CheckSmart(i64, spotibee_core::ViewRevision),
     Equalizer(Option<spotibee_core::EqAction>, usize),
@@ -35,6 +67,12 @@ enum Request {
 }
 
 enum Reply {
+    Sidebar(u64, Result<Update>),
+    Covers(u64, i64, Vec<std::path::PathBuf>),
+    Smart(Result<crate::smart::Update>),
+    Devices(Result<Vec<spotibee_core::OutputDevice>>),
+    Preset(Result<Option<spotibee_core::PresetKey>>),
+    Options(bool, usize, Result<Vec<String>>),
     Revision(Result<spotibee_core::ViewRevision>),
     Current(i64, spotibee_core::ViewRevision, Result<bool>),
     Equalizer(
@@ -58,6 +96,7 @@ struct Page {
     revision: Option<spotibee_core::ViewRevision>,
     projection: spotibee_core::Selection,
     order: Option<TrackOrder>,
+    albums: Vec<Entry>,
     header: Option<(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)>,
     count: usize,
     offset: usize,
@@ -100,6 +139,14 @@ impl Page {
             let (count, rows) =
                 library.collection_page(&source.ordered(order), query, PAGE, offset)?;
             return Ok(Self {
+                albums: match source.base() {
+                    Collection::Artist(id) if offset + rows.len() >= count => {
+                        library
+                            .directory_page(&Directory::Discography(*id), "", 4, 0)?
+                            .1
+                    }
+                    _ => Vec::new(),
+                },
                 header,
                 order,
                 count,
@@ -149,6 +196,7 @@ pub struct Tree {
 pub struct View {
     pub home: bool,
     pub filter: usize,
+    pub facets: spotibee_core::Facets,
     pub order: Option<TrackOrder>,
     pub root: String,
     pub global: bool,
@@ -166,9 +214,11 @@ pub struct View {
 impl View {
     pub fn ordered_source(&self) -> Collection {
         if self.local && self.source == Collection::Tracks && !self.query.trim().is_empty() {
-            return Collection::LocalTracks.ordered(self.order);
+            Collection::LocalTracks.ordered(self.order)
+        } else {
+            self.source.ordered(self.order)
         }
-        self.source.ordered(self.order)
+        .filtered(self.facets.clone())
     }
 
     pub fn effective_order(&self) -> Option<TrackOrder> {
@@ -205,14 +255,23 @@ struct History {
 }
 
 pub struct Catalog {
+    pub smart: Option<crate::smart::Editor>,
+    pub smart_busy: bool,
     pub eq: Option<spotibee_core::EqSettings>,
+    pub devices: Option<Vec<spotibee_core::OutputDevice>>,
+    pub saved_preset: Option<Option<spotibee_core::PresetKey>>,
+    pub saving_preset: bool,
     pub eq_label: String,
     pub presets: spotibee_core::PresetPage,
     pub preset_offset: usize,
     pub gain: Option<GainMode>,
     pub home: crate::home::Home,
+    pub options: [Option<(usize, Vec<String>)>; 2],
     pub start: Option<(Collection, spotibee_core::TrackSummary, usize, usize)>,
     pub lists: Lists,
+    pub sidebar: Lists,
+    side_generation: u64,
+    side_images: std::collections::HashMap<i64, Vec<std::path::PathBuf>>,
     pub tree: Tree,
     pub recursive: bool,
     pub view: View,
@@ -233,12 +292,33 @@ pub struct Catalog {
     pub last_click: Option<egui::Id>,
     pub reset_scroll: bool,
     pub detail: Option<Box<TrackDetail>>,
+    pub inspection: Option<Inspection>,
     detail_id: Option<i64>,
     pub error: Option<String>,
     pub warning: Option<String>,
 }
 
+pub struct Inspection {
+    pub id: i64,
+    pub detail: Option<Box<TrackDetail>>,
+    pub error: Option<String>,
+}
+
 impl Catalog {
+    pub fn load_options(&mut self, formats: bool, offset: usize) {
+        self.options[usize::from(formats)] = None;
+        self.send(Request::Options(formats, offset));
+    }
+
+    pub fn inspect(&mut self, id: i64) {
+        self.inspection = Some(Inspection {
+            id,
+            detail: None,
+            error: None,
+        });
+        self.send(Request::Detail(id));
+    }
+
     pub fn new(config: AppConfig, ctx: Context) -> std::io::Result<Self> {
         let (requests, input) = mpsc::channel();
         let (output, replies) = mpsc::channel();
@@ -276,6 +356,17 @@ impl Catalog {
                 equalizer(None, 0);
                 for request in input {
                     match request {
+                        Request::Smart(task) => send(Reply::Smart(task.run(&library))),
+                        Request::Devices => send(Reply::Devices(
+                            spotibee_core::PlayerController::output_devices(),
+                        )),
+                        Request::Preset(edit) => {
+                            let result = edit.run(&library);
+                            if result.is_ok() {
+                                equalizer(None, 0);
+                            }
+                            send(Reply::Preset(result));
+                        }
                         Request::Revision => send(Reply::Revision(library.view_revision())),
                         Request::Equalizer(action, offset) => equalizer(action, offset),
                         Request::CheckSmart(id, revision) => send(Reply::Current(
@@ -306,6 +397,15 @@ impl Catalog {
                             Ok(()) => send(Reply::Rated(id, rating)),
                             Err(error) => send(Reply::Warning(error.to_string())),
                         },
+                        Request::Sidebar(g, offset) => send(Reply::Sidebar(
+                            g,
+                            Task::List(String::new(), offset, None).run(&library),
+                        )),
+                        Request::Covers(g, id) => send(Reply::Covers(
+                            g,
+                            id,
+                            library.playlist_covers(id).unwrap_or_default(),
+                        )),
                         Request::Playlist(task) => send(Reply::Playlist(task.run(&library))),
                         Request::Tree(id, path, offset) => {
                             match library.directory_page(
@@ -358,6 +458,11 @@ impl Catalog {
                                 send(Reply::Warning(err.to_string()));
                             }
                         }
+                        Request::Options(formats, offset) => send(Reply::Options(
+                            formats,
+                            offset,
+                            library.filter_options(formats, offset),
+                        )),
                         Request::Detail(id) => {
                             send(Reply::Detail(
                                 id,
@@ -370,20 +475,29 @@ impl Catalog {
         let mut catalog = Self::connect(requests, replies);
         catalog.view.home = true;
         catalog.home_task(crate::home::Task::Load);
-        catalog.list_page(0);
+        catalog.sidebar_page(0);
         Ok(catalog)
     }
 
     fn connect(requests: Sender<Request>, replies: Receiver<Reply>) -> Self {
         Self {
+            smart: None,
+            smart_busy: false,
+            devices: None,
+            saved_preset: None,
+            saving_preset: false,
             eq: None,
             eq_label: String::new(),
             presets: Default::default(),
             preset_offset: 0,
             gain: None,
             home: Default::default(),
+            options: Default::default(),
             start: None,
             lists: Lists::default(),
+            sidebar: Default::default(),
+            side_generation: 0,
+            side_images: Default::default(),
             requests,
             replies,
             page: Page::default(),
@@ -403,10 +517,28 @@ impl Catalog {
             last_click: None,
             reset_scroll: true,
             detail: None,
+            inspection: None,
             detail_id: None,
             error: None,
             warning: None,
         }
+    }
+
+    pub fn smart_task(&mut self, task: crate::smart::Task) {
+        if !self.smart_busy {
+            self.smart_busy = true;
+            self.send(Request::Smart(task));
+        }
+    }
+
+    pub fn devices(&mut self) {
+        self.devices = None;
+        self.send(Request::Devices);
+    }
+
+    pub fn edit_preset(&mut self, edit: PresetEdit) {
+        self.saving_preset = true;
+        self.send(Request::Preset(edit));
     }
 
     pub fn equalizer(&mut self, action: Option<spotibee_core::EqAction>, offset: usize) {
@@ -507,6 +639,22 @@ impl Catalog {
         self.send(Request::Playlist(task));
     }
 
+    pub fn sidebar_page(&mut self, offset: usize) {
+        self.side_generation = self.side_generation.wrapping_add(1);
+        self.sidebar.offset = offset;
+        self.sidebar.entries.clear();
+        self.side_images.clear();
+        self.send(Request::Sidebar(self.side_generation, offset));
+    }
+
+    pub fn side_art(&mut self, id: i64) -> &[std::path::PathBuf] {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.side_images.entry(id) {
+            e.insert(Vec::new());
+            self.send(Request::Covers(self.side_generation, id));
+        }
+        &self.side_images[&id]
+    }
+
     pub fn list_page(&mut self, offset: usize) {
         self.lists.offset = offset;
         self.playlist(Task::List(
@@ -518,11 +666,16 @@ impl Catalog {
 
     pub fn picker(&mut self, dialog: bool, track: Option<i64>) {
         self.lists = Lists {
+            draft: self.lists.draft.wrapping_add(1),
             dialog,
             track,
             ..Default::default()
         };
         self.list_page(0);
+    }
+
+    pub fn albums(&self) -> &[Entry] {
+        &self.page.albums
     }
 
     pub fn header(&self) -> Option<&(spotibee_core::PlaylistSummary, Vec<std::path::PathBuf>)> {
@@ -656,7 +809,7 @@ impl Catalog {
 
     pub fn check_revision(&mut self, ctx: &Context, completed: bool) {
         let focused = ctx.input(|i| i.focused);
-        if (completed || (focused && !self.focused)) && (!self.checking || completed) {
+        if completed || (focused && !self.focused && !self.checking) {
             self.checking = true;
             self.send(Request::Revision);
         }
@@ -664,6 +817,10 @@ impl Catalog {
     }
 
     fn invalidate_catalog(&mut self) {
+        if let Some(target) = &self.inspection {
+            self.send(Request::Detail(target.id));
+        }
+        self.sidebar_page(self.sidebar.offset);
         self.changed = true;
         self.home_task(crate::home::Task::Load);
         self.tree_page(self.tree.offset);
@@ -717,6 +874,68 @@ impl Catalog {
                     self.presets = page;
                     self.preset_offset = offset;
                 }
+                Reply::Smart(result) => {
+                    use crate::smart::{Editor, Update};
+                    self.smart_busy = false;
+                    match result {
+                        Ok(Update::Loaded(list)) => {
+                            self.smart = Some(Editor {
+                                key: Some(list.key),
+                                name: list.name,
+                                draft: list.rule.definition().clone(),
+                                ..Default::default()
+                            })
+                        }
+                        Ok(Update::Preview(preview)) => {
+                            if let Some(editor) = &mut self.smart {
+                                editor.preview = Some(preview);
+                                editor.error = None;
+                            }
+                        }
+                        Ok(Update::Saved(id)) => {
+                            self.sidebar_page(self.sidebar.offset);
+                            self.smart = None;
+                            self.home_task(crate::home::Task::Load);
+                            self.list_page(0);
+                            self.visit(if let Some(id) = id {
+                                View {
+                                    source: Collection::Playlist(id),
+                                    ..Default::default()
+                                }
+                            } else {
+                                View {
+                                    home: true,
+                                    ..Default::default()
+                                }
+                            });
+                            self.refresh(Duration::ZERO);
+                        }
+                        Err(err) => {
+                            if let Some(editor) = &mut self.smart {
+                                editor.error = Some(err.to_string());
+                            } else {
+                                self.warning = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+                Reply::Devices(result) => match result {
+                    Ok(devices) => self.devices = Some(devices),
+                    Err(err) => {
+                        self.devices = Some(Vec::new());
+                        self.warning = Some(err.to_string());
+                    }
+                },
+                Reply::Preset(result) => {
+                    self.saving_preset = false;
+                    match result {
+                        Ok(saved) => {
+                            self.saved_preset = Some(saved);
+                            self.warning = None;
+                        }
+                        Err(err) => self.warning = Some(err.to_string()),
+                    }
+                }
                 Reply::Revision(result) => {
                     self.checking = false;
                     match result {
@@ -762,8 +981,28 @@ impl Catalog {
                     {
                         detail.rating = rating;
                     }
-                    if self.view.order.is_some_and(|o| o.key == SortKey::Rating) {
+                    if let Some(detail) = self.inspection.as_mut().and_then(|i| i.detail.as_mut())
+                        && detail.id == id
+                    {
+                        detail.rating = rating;
+                    }
+                    if self.view.facets.rating != spotibee_core::RatingFilter::Any
+                        || self.view.order.is_some_and(|o| o.key == SortKey::Rating)
+                    {
                         self.refresh_in_place();
+                    }
+                }
+                Reply::Sidebar(g, result) => {
+                    if g == self.side_generation {
+                        self.sidebar.apply(result);
+                        if self.sidebar.entries.is_empty() && self.sidebar.offset > 0 {
+                            self.sidebar_page(self.sidebar.offset.saturating_sub(32));
+                        }
+                    }
+                }
+                Reply::Covers(g, id, paths) => {
+                    if g == self.side_generation {
+                        self.side_images.insert(id, paths);
                     }
                 }
                 Reply::Playlist(result) => {
@@ -790,6 +1029,7 @@ impl Catalog {
                             self.refresh_in_place();
                         }
                         self.home_task(crate::home::Task::Load);
+                        self.sidebar_page(self.sidebar.offset);
                         self.picker(false, None);
                         ctx.request_repaint();
                     }
@@ -840,7 +1080,21 @@ impl Catalog {
                         }
                     }
                 }
+                Reply::Options(formats, offset, result) => match result {
+                    Ok(values) => self.options[usize::from(formats)] = Some((offset, values)),
+                    Err(e) => self.warning = Some(e.to_string()),
+                },
                 Reply::Detail(id, detail) => {
+                    if let Some(target) = &mut self.inspection
+                        && target.id == id
+                    {
+                        target.error = match &detail {
+                            Ok(Some(d)) if !d.is_missing => None,
+                            Ok(_) => Some("Faixa indisponível. Atualize com F5.".into()),
+                            Err(error) => Some(error.to_string()),
+                        };
+                        target.detail = detail.as_ref().ok().and_then(Clone::clone);
+                    }
                     if Some(id) == self.detail_id {
                         match detail {
                             Ok(detail) => self.detail = detail,
@@ -892,6 +1146,46 @@ impl Catalog {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lateral_ignora_capas_atrasadas_sem_mudar_seletor() {
+        let (tx, input) = mpsc::channel();
+        let (replies, rx) = mpsc::channel();
+        let mut c = Catalog::connect(tx, rx);
+        c.lists.query = "filtro".into();
+        c.sidebar_page(0);
+        assert!(matches!(input.try_recv(), Ok(Request::Sidebar(1, 0))));
+        assert!(c.side_art(9).is_empty());
+        assert!(c.side_art(9).is_empty());
+        assert!(matches!(input.try_recv(), Ok(Request::Covers(1, 9))));
+        assert!(input.try_recv().is_err());
+        c.sidebar_page(32);
+        replies
+            .send(Reply::Covers(1, 9, vec!["antiga".into()]))
+            .unwrap();
+        c.poll(&Context::default());
+        assert!(c.side_images.is_empty());
+        assert_eq!(c.lists.query, "filtro");
+        assert_eq!(c.sidebar.offset, 32);
+    }
+
+    #[test]
+    fn inspecao_ignora_resposta_atrasada_e_nao_segue_a_fila() {
+        let (tx, _requests) = mpsc::channel();
+        let (replies, rx) = mpsc::channel();
+        let mut catalog = Catalog::connect(tx, rx);
+        catalog.inspect(2);
+        catalog.inspect(3);
+        catalog.show_detail(4, true);
+        replies.send(Reply::Detail(2, Ok(None))).unwrap();
+        let ctx = Context::default();
+        catalog.poll(&ctx);
+        assert!(catalog.inspection.as_ref().unwrap().error.is_none());
+        replies.send(Reply::Detail(3, Ok(None))).unwrap();
+        catalog.poll(&ctx);
+        assert!(catalog.inspection.as_ref().unwrap().error.is_some());
+        assert_eq!(catalog.detail_id, Some(4));
+    }
 
     #[test]
     fn ctrl_a_envia_prova_antes_do_lote_e_preserva_excecoes() {

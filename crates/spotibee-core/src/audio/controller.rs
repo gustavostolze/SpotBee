@@ -1597,6 +1597,14 @@ impl AudioWorker {
     }
 
     fn open_current_track(&mut self, initial_seek_ms: u64) {
+        self.open_current_track_with(initial_seek_ms, AudioOutput::open);
+    }
+
+    fn open_current_track_with(
+        &mut self,
+        initial_seek_ms: u64,
+        open: impl FnOnce(u32, Arc<SharedAudioAtomics>, Option<&str>) -> Result<AudioOutput>,
+    ) {
         let Some(track) = self.queue.current().cloned() else {
             self.stop_playback(true);
             return;
@@ -1614,9 +1622,9 @@ impl AudioWorker {
 
         let spec = decoder.spec();
 
-        // Garante dispositivo de saída aberto (reaproveita stream já ativo quando possível).
-        if self.output.is_none() {
-            match AudioOutput::open(
+        let reuse_output = self.output.is_some();
+        if !reuse_output {
+            match open(
                 spec.sample_rate,
                 Arc::clone(&self.atomics),
                 self.selected.as_deref(),
@@ -1644,8 +1652,9 @@ impl AudioWorker {
             Err(err) => return self.change_track(Err(err)),
         };
 
-        if !self.flush_ring_buffer() {
-            self.output = None;
+        // Anéis novos já estão vazios. O primeiro callback pode demorar
+        // mais que o prazo de limpeza enquanto o dispositivo desperta.
+        if reuse_output && !self.flush_ring_buffer() {
             self.pending_seek(initial_seek_ms, "limpeza da saída sem confirmação");
             return;
         }

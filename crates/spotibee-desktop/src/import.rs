@@ -134,6 +134,20 @@ impl Import {
 
     pub fn monitoring(&mut self, ui: &mut eframe::egui::Ui, config: &AppConfig) {
         ui.set_max_width(360.);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.busy(), eframe::egui::Button::new("Adicionar pasta"))
+                .clicked()
+            {
+                self.start(config.clone(), ui.ctx().clone());
+            }
+            if ui.button("Atualizar todas · F5").clicked() {
+                self.refresh(config.clone(), ui.ctx().clone());
+            }
+        });
+        if !self.status.is_empty() {
+            ui.label(&self.status);
+        }
         if let Some(error) = &self.monitor_error {
             ui.label(error);
         }
@@ -162,6 +176,7 @@ impl Import {
                                 None,
                             );
                         }
+                        if let Some(stamp)=&root.last_scan_local {ui.label(format!("Última atualização · {stamp}"));}
                         if root.running {
                             ui.label("Verificando…");
                         }
@@ -169,6 +184,7 @@ impl Import {
                             ui.label("Origem indisponível · confira a montagem e use F5");
                         }
                         if let Some(r) = root.last {
+                            if r.failed>0 {ui.colored_label(eframe::egui::Color32::LIGHT_RED,"Atualização incompleta · confira a pasta e tente F5");}
                             ui.label(format!(
                                 "Inclusões {} · Alterações {} · Movimentos {} · Ausências {} · Falhas {}",
                                 r.added, r.updated, r.moved, r.missing, r.failed

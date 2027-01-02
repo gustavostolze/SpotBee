@@ -12,7 +12,7 @@ pub struct SmartRule(pub(crate) Definition);
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Definition {
+pub struct Definition {
     pub version: u32,
     pub rule: Rule,
     #[serde(default)]
@@ -27,7 +27,7 @@ pub(crate) struct Definition {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Order {
+pub enum Order {
     #[default]
     Title,
     Artist,
@@ -42,7 +42,7 @@ pub(crate) enum Order {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Rule {
+pub enum Rule {
     All(Vec<Rule>),
     Any(Vec<Rule>),
     Not(Box<Rule>),
@@ -57,7 +57,7 @@ pub(crate) enum Rule {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TextField {
+pub enum TextField {
     Title,
     Artist,
     AlbumArtist,
@@ -73,7 +73,7 @@ pub(crate) enum TextField {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TextOp {
+pub enum TextOp {
     Eq(String),
     Contains(String),
     StartsWith(String),
@@ -83,7 +83,7 @@ pub(crate) enum TextOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum NumberField {
+pub enum NumberField {
     Year,
     DurationMs,
     Rating,
@@ -93,7 +93,7 @@ pub(crate) enum NumberField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum NumberOp {
+pub enum NumberOp {
     Eq(f64),
     Lt(f64),
     Le(f64),
@@ -104,14 +104,14 @@ pub(crate) enum NumberOp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TimeField {
+pub enum TimeField {
     LastPlayed,
     Added,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum TimeOp {
+pub enum TimeOp {
     Before(i64),
     Since(i64),
     LastDays(u32),
@@ -141,6 +141,15 @@ impl SmartRule {
         }
         d.rule.validate(0, &mut 0, "rule")?;
         Ok(Self(d))
+    }
+
+    /// Rascunho para edição visual. Só a regra validada pode chegar ao serviço.
+    pub fn definition(&self) -> &Definition {
+        &self.0
+    }
+
+    pub fn from_definition(draft: &Definition) -> Result<Self> {
+        Self::parse(&serde_json::to_string(draft).map_err(invalid)?)
     }
 
     pub fn document(&self) -> Result<String> {

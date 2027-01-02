@@ -55,12 +55,12 @@ fn card(
     let mut fill = if response.hovered() || response.has_focus() {
         LINE
     } else {
-        PANEL
+        if compact { TILE } else { CARD }
     };
     if let Some(id) = item.shortcut {
         response.dnd_set_drag_payload(id);
         if response.dnd_hover_payload::<i64>().is_some() {
-            fill = Color32::from_rgb(83, 64, 27);
+            fill = CHECKED;
         }
         if let Some(from) = response.dnd_release_payload::<i64>()
             && *from != id
@@ -68,7 +68,8 @@ fn card(
             action = Some(Click::Move(*from));
         }
     }
-    ui.painter().rect_filled(area, 7., fill);
+    ui.painter()
+        .rect_filled(area, if compact { 5. } else { 7. }, fill);
     focus_outline(ui, &response, area);
     let size = if compact {
         area.height()
@@ -80,8 +81,24 @@ fn card(
         Vec2::splat(size),
     );
     cover(ui, art, item.entry.cover.as_deref(), img);
+    if !compact && (item.index.is_some() || matches!(item.source, Collection::Album(_))) {
+        stage::zoom_target(ui, item.entry.cover.as_deref(), img);
+        let play = Rect::from_center_size(img.right_bottom() - vec2(21., 21.), Vec2::splat(34.));
+        let r = ui.interact(play, response.id.with("play"), Sense::click());
+        r.widget_info(|| {
+            WidgetInfo::labeled(
+                Role::Button,
+                true,
+                format!("Reproduzir {}", item.entry.name),
+            )
+        });
+        if r.clicked() {
+            action = Some(Click::Play);
+        }
+        focus_outline(ui, &r, play);
+    }
     let x = if compact {
-        img.right() + 9.
+        img.right() + 11.
     } else {
         img.left()
     };
@@ -91,7 +108,7 @@ fn card(
         img.bottom() + 18.
     };
     let mut end = area.right() - 7.;
-    if item.pinned {
+    if item.pinned && (response.hovered() || response.has_focus()) {
         ui.painter()
             .circle_filled(area.right_top() + vec2(-8., 8.), 2.5, GOLD);
     }
@@ -114,7 +131,22 @@ fn card(
             Rect::from_center_size(center, Vec2::splat(18.)),
         );
     }
-    cell(ui, x, end, y, &item.entry.name, 14., WHITE);
+    if compact {
+        ui.painter()
+            .with_clip_rect(
+                ui.clip_rect()
+                    .intersect(rect(x, area.top(), end - x, area.height())),
+            )
+            .text(
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                &item.entry.name,
+                title_font(if size < 40. { 13. } else { 14.5 }),
+                WHITE,
+            );
+    } else {
+        cell(ui, x, end, y, &item.entry.name, 14., WHITE);
+    }
     if response.clicked() {
         action = Some(
             if response
@@ -143,7 +175,7 @@ fn resume(
     ui.label(
         RichText::new("Continue de onde parou")
             .strong()
-            .size(20.)
+            .size(19.)
             .color(WHITE),
     );
     let (_, area) = ui.allocate_space(vec2(width, 72.));
@@ -234,13 +266,13 @@ impl App {
         label(
             ui,
             area.left(),
-            124.,
+            123.,
             if pinned {
                 "Desafixar"
             } else {
                 "Fixar no início"
             },
-            12.,
+            11.,
             SUB,
         );
         if hit(ui, area, "pin_home").clicked() {
@@ -249,12 +281,18 @@ impl App {
     }
 
     pub(super) fn home_screen(&mut self, ui: &mut Ui, x: f32, width: f32, h: f32) {
+        let small = width < 470.;
+        let (x, width) = if small {
+            (x - 8., width + 16.)
+        } else {
+            (x, width)
+        };
         let mut left = x;
         for (index, title) in ["Tudo", "Playlists", "Álbuns", "Artistas", "Pastas"]
             .into_iter()
             .enumerate()
         {
-            let w = title.chars().count() as f32 * 7. + 21.;
+            let w = [49., 84., 63., 77., 63.][index];
             let area = rect(left, 75., w, 28.);
             let r = hit(ui, area, title);
             let active = self.catalog.view.filter == index;
@@ -266,7 +304,7 @@ impl App {
                 } else if r.hovered() {
                     Color32::from_gray(64)
                 } else {
-                    LINE
+                    SEARCH
                 },
             );
             ui.painter().text(
@@ -285,7 +323,7 @@ impl App {
             }
             left += w + 6.;
         }
-        let body = rect(x, 114., width + 9., h - 117.);
+        let body = rect(x, 119., width + 9., h - 122.);
         let mut list = ui.new_child(UiBuilder::new().max_rect(body));
         list.shrink_clip_rect(body);
         let mut scroll = ScrollArea::vertical()
@@ -334,9 +372,14 @@ impl App {
                 }
                 ui.add_space(22.);
             }
-            let columns = ((width / 176.) as usize).clamp(1, 4);
-            let tile = (width + 8.) / columns as f32;
-            let mut index = 0;
+            let gap = if small { 5. } else { 8. };
+            let step = if small { 37. } else { 56. };
+            let columns = if width >= 750. && h < 700. { 4 } else { 2 };
+            let tile = (width + gap) / columns as f32;
+            let toggle = ui.make_persistent_id(("todos_atalhos", selected));
+            let expanded = ui.data(|data| data.get_temp::<bool>(toggle).unwrap_or_default());
+            let mut extra = false;
+            let mut index: usize = 0;
             let top = ui.cursor().top();
             for item in &home.links {
                 let kind = match item.source {
@@ -348,18 +391,52 @@ impl App {
                 if selected != 0 && selected != kind {
                     continue;
                 }
+                if small && index == 4 {
+                    extra = true;
+                    if !expanded {
+                        break;
+                    }
+                }
                 let area = rect(
                     x + (index % columns) as f32 * tile,
-                    top + (index / columns) as f32 * 62.,
-                    tile - 8.,
-                    54.,
+                    top + (index / columns) as f32 * step,
+                    tile - gap,
+                    step - gap,
                 );
+                let key = ui.make_persistent_id(("home_card", "atalhos", item.entry.id));
+                if ui.memory(|m| m.has_focus(key)) && !shortcuts::overlay_open(ui.ctx()) {
+                    let target = ui.input_mut(|i| {
+                        if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
+                            index.checked_sub(1)
+                        } else if i.consume_key(Modifiers::ALT, Key::ArrowDown) {
+                            Some(index + 1)
+                        } else {
+                            None
+                        }
+                    });
+                    if selected == 0
+                        && let Some(to) = target.and_then(|pos| home.links.get(pos))
+                    {
+                        choice = Some((to, Click::Move(item.entry.id)));
+                    }
+                }
                 if let Some(action) = card(ui, &mut self.artwork, item, area, "atalhos") {
                     choice = Some((item, action));
                 }
                 index += 1;
             }
-            ui.add_space(index.div_ceil(columns) as f32 * 62.);
+            ui.add_space(index.div_ceil(columns) as f32 * step);
+            if extra
+                && ui
+                    .button(if expanded {
+                        "Mostrar menos"
+                    } else {
+                        "Mostrar tudo"
+                    })
+                    .clicked()
+            {
+                ui.data_mut(|data| data.insert_temp(toggle, !expanded));
+            }
             let snapshot = &self.player.snapshot;
             if selected == 0
                 && snapshot.status == PlaybackStatus::Paused
@@ -400,6 +477,13 @@ impl App {
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                show.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        true,
+                        format!("Mostrar tudo · {}", section.label),
+                    )
+                });
                 focus_outline(ui, &show, button);
                 cell(
                     ui,
@@ -407,7 +491,7 @@ impl App {
                     button.left() - 5.,
                     title.center().y,
                     section.label,
-                    if width < 470. { 15. } else { 20. },
+                    if width < 470. { 15. } else { 19. },
                     WHITE,
                 );
                 label(

@@ -138,7 +138,8 @@ impl LibraryService {
                 "avaliação desatualizada, recarregue a playlist".into(),
             ));
         }
-        let result = browse::smart_page(&tx, view.total, filter, order, limit.min(512), offset)?;
+        let result =
+            browse::smart_page(&tx, view.total, None, filter, order, limit.min(512), offset)?;
         tx.commit()?;
         Ok(result)
     }

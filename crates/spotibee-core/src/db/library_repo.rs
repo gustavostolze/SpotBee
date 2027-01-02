@@ -971,7 +971,7 @@ pub(crate) fn append_checked(
     Ok(true)
 }
 
-fn append_track(tx: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {
+pub(crate) fn append_track(tx: &Connection, playlist_id: i64, track_id: i64) -> Result<usize> {
     crate::service::smart::manual(tx, playlist_id)?;
     let now = unix_timestamp_secs();
     let next_pos: i64 = tx

@@ -1,12 +1,12 @@
 use eframe::egui::*;
 
-use super::{BG, GOLD, MUTED, SUB, WHITE};
+use super::{GOLD, INK, MUTED, SUB, WHITE};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Logo,
     Notes,
     Folder,
+    Directory,
     Search,
     Time,
     Bars,
@@ -30,20 +30,6 @@ pub(super) fn icon(ui: &Ui, icon: Icon, area: Rect) {
         }
     };
     match icon {
-        Icon::Logo => {
-            poly(
-                vec![
-                    p(12., 1.),
-                    p(22., 6.5),
-                    p(22., 17.5),
-                    p(12., 23.),
-                    p(2., 17.5),
-                    p(2., 6.5),
-                ],
-                GOLD,
-            );
-            bars(BG);
-        }
         Icon::Bars => bars(GOLD),
         Icon::Notes => {
             for (x, y) in [(9., 17.), (20., 15.)] {
@@ -52,7 +38,7 @@ pub(super) fn icon(ui: &Ui, icon: Icon, area: Rect) {
             }
             line(p(9., 5.), p(20., 3.), GOLD);
         }
-        Icon::Folder => {
+        Icon::Folder | Icon::Directory => {
             painter.add(Shape::closed_line(
                 vec![
                     p(2., 5.),
@@ -64,8 +50,10 @@ pub(super) fn icon(ui: &Ui, icon: Icon, area: Rect) {
                 ],
                 Stroke::new(1.7 * scale, SUB),
             ));
-            line(p(12., 11.), p(12., 17.), SUB);
-            line(p(9., 14.), p(15., 14.), SUB);
+            if matches!(icon, Icon::Folder) {
+                line(p(12., 11.), p(12., 17.), SUB);
+                line(p(9., 14.), p(15., 14.), SUB);
+            }
         }
         Icon::Search => {
             painter.circle_stroke(p(10.5, 10.5), 6.5 * scale, Stroke::new(2. * scale, MUTED));
@@ -77,11 +65,11 @@ pub(super) fn icon(ui: &Ui, icon: Icon, area: Rect) {
             line(p(12., 12.), p(16., 15.), MUTED);
         }
         Icon::Play => {
-            poly(vec![p(7., 4.), p(20., 12.), p(7., 20.)], BG);
+            poly(vec![p(7., 4.), p(20., 12.), p(7., 20.)], INK);
         }
         Icon::Pause => {
             for x in [6., 14.] {
-                painter.rect_filled(Rect::from_min_max(p(x, 5.), p(x + 4., 19.)), 0., BG);
+                painter.rect_filled(Rect::from_min_max(p(x, 5.), p(x + 4., 19.)), 0., INK);
             }
         }
         Icon::Previous | Icon::Next => {

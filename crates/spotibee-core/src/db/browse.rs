@@ -102,14 +102,81 @@ pub(crate) fn directory(
     Ok((count, entries))
 }
 
+// Um conjunto por dimensão. Os vetores são parâmetros, inclusive nomes com aspas.
+// A consulta da regra inteligente já foi limitada ao formar smart_result.
+macro_rules! predicate {
+    () => {
+        " AND (?5 IS NULL OR t.id IN (
+            SELECT tg.track_id FROM track_genres tg JOIN genres g ON g.id=tg.genre_id
+            WHERE g.name IN (SELECT value FROM json_each(?5))))
+          AND (?6 IS NULL OR t.codec COLLATE NOCASE IN (SELECT value FROM json_each(?6)))
+          AND (?7 IS NULL OR t.year>=?7) AND (?8 IS NULL OR t.year<=?8)
+          AND (?9 IS NULL OR CASE WHEN ?9=-1 THEN t.rating IS NULL
+                WHEN ?10 THEN t.rating>=?9 ELSE t.rating=?9 END)
+          AND (NOT ?11 OR t.id IN (SELECT track_id FROM favorites))"
+    };
+}
+
+struct Bindings {
+    genres: Option<String>,
+    formats: Option<String>,
+    from: Option<i32>,
+    to: Option<i32>,
+    rating: Option<i32>,
+    minimum: bool,
+    favorites: bool,
+}
+
+impl Bindings {
+    fn new(facets: Option<&crate::Facets>) -> Result<Self> {
+        use crate::RatingFilter::*;
+        let empty = crate::Facets::default();
+        let f = facets.unwrap_or(&empty);
+        let encode = |values: &[String]| {
+            (!values.is_empty())
+                .then(|| serde_json::to_string(values))
+                .transpose()
+                .map_err(|err| crate::SpotibeeError::InvalidInput(err.to_string()))
+        };
+        if matches!((f.from_year,f.to_year),(Some(a),Some(b)) if a>b) {
+            return Err(crate::SpotibeeError::InvalidInput(
+                "Intervalo de anos invertido".into(),
+            ));
+        }
+        let rating = match f.rating {
+            Any => None,
+            Unrated => Some(-1),
+            Exact(value) | AtLeast(value) => {
+                crate::service::validate_rating(Some(value))?;
+                Some(i32::from(value))
+            }
+        };
+        Ok(Self {
+            genres: encode(&f.genres)?,
+            formats: encode(&f.formats)?,
+            from: f.from_year,
+            to: f.to_year,
+            rating,
+            minimum: matches!(f.rating, AtLeast(_)),
+            favorites: f.favorites,
+        })
+    }
+}
+
+macro_rules! arguments {
+    ($id:expr,$filter:expr,$path:expr,$recursive:expr,$b:ident $(,$extra:expr)*) => {
+        params![$id,$filter,$path,$recursive,$b.genres,$b.formats,$b.from,$b.to,$b.rating,$b.minimum,$b.favorites $(,$extra)*]
+    };
+}
+
 // A lista e a captura da fila compartilham os mesmos predicados e desempates.
 macro_rules! statements {
     ($from:literal, $order:expr, $id:expr, $occurrence:literal, $date:literal) => {
         (
             concat!(
                 "WITH matches AS MATERIALIZED (SELECT t.id AS track_id,", $occurrence, " AS occurrence,",
-                $date, " AS display_date,row_number() OVER(ORDER BY ",$order,") AS pos ",$from,"),
-                 page AS (SELECT * FROM matches WHERE pos>?6 ORDER BY pos LIMIT ?5)
+                $date, " AS display_date,row_number() OVER(ORDER BY ",$order,") AS pos ",$from,predicate!(),"),
+                 page AS (SELECT * FROM matches WHERE pos>?13 ORDER BY pos LIMIT ?12)
                  SELECT ",library_columns!(),", totals.n, page.occurrence,
                  strftime('%d/%m/%Y %H:%M',page.display_date,'unixepoch','localtime')
                  FROM (SELECT count(*) AS n FROM matches) totals LEFT JOIN page ON true
@@ -119,7 +186,7 @@ macro_rules! statements {
             ),
             concat!(
                 "INSERT INTO active(position,track_id,source_id) SELECT row_number() OVER(ORDER BY ",
-                $order, ")-1,t.id,", $occurrence, " ", $from
+                $order, ")-1,t.id,", $occurrence, " ", $from, predicate!()
             ),
             $id,
         )
@@ -180,7 +247,7 @@ macro_rules! collection_sql {
 fn sql(source: &Collection, fts: bool) -> (&'static str, &'static str, i64) {
     let order = source.order();
     match source.base() {
-        Collection::Ordered(inner, _) => sql(inner,fts),
+        Collection::Ordered(inner, _) | Collection::Filtered(inner,_) => sql(inner,fts),
         Collection::Playlist(id)=>collection_sql!(order,
             "FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -299,10 +366,11 @@ pub(crate) fn page(
         Collection::Folder(_, path, recursive) => (path.as_str(), *recursive),
         _ => ("", false),
     };
+    let b = Bindings::new(source.facets())?;
     read_page(
         conn,
         select,
-        params![id, filter, prefix, recursive, limit, offset],
+        arguments!(id, filter, prefix, recursive, b, limit, offset),
     )
 }
 
@@ -317,12 +385,13 @@ pub(crate) fn smart_sql(order: Option<TrackOrder>) -> (&'static str, &'static st
 pub(crate) fn smart_page(
     conn: &Connection,
     total: usize,
+    facets: Option<&crate::Facets>,
     filter: &str,
     order: Option<TrackOrder>,
     limit: usize,
     offset: usize,
 ) -> Result<(usize, Vec<LibraryTrack>)> {
-    if filter.is_empty() && order.is_none() {
+    if facets.is_none() && filter.is_empty() && order.is_none() {
         let mut stmt=conn.prepare_cached(concat!("SELECT ",library_columns!(),"
             FROM smart_result sr JOIN tracks t ON t.id=sr.track_id LEFT JOIN artists ar ON ar.id=t.primary_artist_id
             LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
@@ -332,10 +401,11 @@ pub(crate) fn smart_page(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         return Ok((total, rows));
     }
+    let b = Bindings::new(facets)?;
     read_page(
         conn,
         smart_sql(order).0,
-        params![0, filter, "", false, limit, offset],
+        arguments!(0, filter, "", false, b, limit, offset),
     )
 }
 
@@ -363,17 +433,21 @@ fn read_page(
 
 pub(crate) fn capture(conn: &Connection, source: &Collection, filter: &str) -> Result<usize> {
     let (fts, filter) = search(source, filter);
+    let b = Bindings::new(source.facets())?;
     if let Collection::Playlist(id) = source.base()
         && crate::service::smart::dynamic(conn, *id)?
     {
         crate::service::smart::prepare(conn, *id)?;
-        return Ok(conn.execute(smart_sql(source.order()).1, params![0, filter])?);
+        return Ok(conn.execute(
+            smart_sql(source.order()).1,
+            arguments!(0, filter, "", false, b),
+        )?);
     }
     let (_, insert, id) = sql(source, fts);
     if let Collection::Folder(_, path, recursive) = source.base() {
-        return Ok(conn.execute(insert, params![id, filter, path, recursive])?);
+        return Ok(conn.execute(insert, arguments!(id, filter, path, recursive, b))?);
     }
-    Ok(conn.execute(insert, params![id, filter])?)
+    Ok(conn.execute(insert, arguments!(id, filter, "", false, b))?)
 }
 
 #[cfg(test)]
@@ -391,6 +465,42 @@ mod tests {
           VALUES(1,1,'a',1,1,'x',1,'Um',1,1,5,'wav',0,0),(2,1,'b',1,1,'y',1,'Dois',2,2,5,'wav',0,0);
           INSERT INTO track_artists VALUES(2,1,'featuring',0),(2,1,'composer',1);").unwrap();
         db
+    }
+
+    #[test]
+    fn facetas_preservam_ocorrencias_contagem_e_captura() {
+        let db = sample();
+        let conn = db.conn();
+        conn.execute_batch(
+            "UPDATE tracks SET rating=90,year=2024 WHERE id=1;
+            INSERT INTO favorites VALUES(1,0);
+            INSERT INTO genres VALUES(1,'Rock d''água','rock');
+            INSERT INTO track_genres VALUES(1,1,0);
+            INSERT INTO playlists(id,name,created_at,updated_at) VALUES(1,'ABA',0,0);
+            INSERT INTO playlist_tracks VALUES(1,1,0,1,0),(2,1,1,2,0),(3,1,2,1,0);
+            CREATE TEMP TABLE active(position INTEGER PRIMARY KEY,track_id,source_id);",
+        )
+        .unwrap();
+        let source = Collection::Playlist(1).filtered(crate::Facets {
+            genres: vec!["Rock d'água".into(), "Metal".into()],
+            formats: vec!["WAV".into(), "flac".into()],
+            from_year: Some(2024),
+            to_year: Some(2024),
+            rating: crate::RatingFilter::AtLeast(80),
+            favorites: true,
+        });
+        let (count, rows) = page(conn, &source, "", 1, 1).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(rows[0].occurrence_id, Some(3));
+        assert_eq!(capture(conn, &source, "").unwrap(), 2);
+        assert_eq!(
+            conn.query_row("SELECT source_id FROM active WHERE position=1", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            3
+        );
     }
 
     #[test]

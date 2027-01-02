@@ -18,6 +18,24 @@ pub(super) struct PreparedList {
 }
 
 impl PlayerController {
+    /// Substitui a fila pela seleção congelada na ordem da visão.
+    pub fn play_batch(
+        &self,
+        config: AppConfig,
+        batch: crate::Batch,
+        first: TrackSummary,
+    ) -> Result<()> {
+        let total = batch.selection.count();
+        self.start_catalog(
+            config,
+            Some((batch.source, batch.query, Some(batch.selection))),
+            first,
+            0,
+            total,
+            false,
+        )
+    }
+
     pub(super) fn cancel_list(&self) -> u64 {
         self.list_epoch.fetch_add(1, Ordering::AcqRel) + 1
     }

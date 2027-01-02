@@ -151,7 +151,7 @@ impl Signal {
 
     pub fn take(&self, now: Instant) -> bool {
         let mut s = self.read(now);
-        if !s.deadline().is_some_and(|d| d <= now) {
+        if s.deadline().is_none_or(|d| d > now) {
             return false;
         }
         self.clear(&mut s);

@@ -23,10 +23,10 @@ pub use model::playback::{
 pub use model::smart::SmartRule;
 pub use model::{
     ArtistRole, Artwork, AudioProperties, Collection, CoverEdit, Directory, Entry, ExtraTag,
-    HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence, PendingOccurrence,
-    PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent, PlaylistOccurrence,
-    PlaylistSummary, QueueItem, RepeatMode, ReplayGain, ScanProgress, ScanReport, SortKey,
-    TrackArtist, TrackDetail, TrackOrder, TrackSummary,
+    Facets, HomeShortcut, LibraryRoot, LibraryTrack, ListTracksFilter, Occurrence,
+    PendingOccurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent,
+    PlaylistOccurrence, PlaylistSummary, QueueItem, RatingFilter, RepeatMode, ReplayGain,
+    ScanProgress, ScanReport, SortKey, TrackArtist, TrackDetail, TrackOrder, TrackSummary,
 };
 pub use scanner::ScanOptions;
 pub use service::LibraryService;

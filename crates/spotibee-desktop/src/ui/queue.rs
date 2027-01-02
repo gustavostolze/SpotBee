@@ -11,7 +11,7 @@ impl App {
     pub(super) fn queue_panel(&mut self, ui: &mut Ui, w: f32, h: f32, width: f32) {
         let x = w - width;
         ui.painter().rect_filled(rect(x, 0., width, h), 0., PANEL);
-        label(ui, x + 18., 40., "Fila", 18., WHITE);
+        label(ui, x + 18., 40., "Fila", 17., WHITE);
         let snapshot = &self.player.snapshot;
         let total = snapshot.queue_len;
         if total == 0 {
@@ -52,8 +52,7 @@ impl App {
                 };
                 let active = current == Some(index);
                 if active {
-                    ui.painter()
-                        .rect_filled(area, 6., Color32::from_rgb(57, 47, 32));
+                    ui.painter().rect_filled(area, 6., CURRENT);
                 }
                 let y = area.center().y;
                 let remove = rect(w - 47., y - 15., 30., 30.);
@@ -64,6 +63,62 @@ impl App {
                 {
                     self.player.error = Some(err.to_string());
                 }
+                let actions = ui.interact(
+                    handle,
+                    ui.make_persistent_id(("queue_actions", item.id)),
+                    Sense::click(),
+                );
+                let origin = if active {
+                    "Atual"
+                } else if item.manual {
+                    "Inserção manual"
+                } else {
+                    "Contexto"
+                };
+                actions.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        true,
+                        format!(
+                            "{} · {} · {} · {}",
+                            index + 1,
+                            item.track.title,
+                            origin,
+                            item.track.artist.as_deref().unwrap_or("Sem artista")
+                        ),
+                    )
+                });
+                let artist = item.track.artist.as_deref().unwrap_or("Sem artista");
+                let actions = actions.on_hover_text(format!("{origin} · {artist}"));
+                focus_outline(ui, &actions, handle);
+                let mut options = |ui: &mut Ui| {
+                    let local = index - page.offset;
+                    for (name, neighbor, after) in [
+                        ("Mover para cima", local.checked_sub(1), false),
+                        ("Mover para baixo", Some(local + 1), true),
+                    ] {
+                        if let Some(anchor) = neighbor.and_then(|n| page.items.get(n))
+                            && ui.button(name).clicked()
+                        {
+                            if let Err(err) = self
+                                .player
+                                .controller
+                                .move_occurrence(item.id, anchor.id, after)
+                            {
+                                self.player.error = Some(err.to_string());
+                            }
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Remover da fila").clicked() {
+                        if let Err(err) = self.player.controller.remove_occurrence(item.id) {
+                            self.player.error = Some(err.to_string());
+                        }
+                        ui.close();
+                    }
+                };
+                actions.context_menu(&mut options);
+                Popup::menu(&actions).show(options);
                 let r = ui
                     .interact(
                         remove,
@@ -71,6 +126,13 @@ impl App {
                         Sense::click(),
                     )
                     .on_hover_text("Remover da fila");
+                r.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        true,
+                        format!("Remover da fila · {} · {}", index + 1, item.track.title),
+                    )
+                });
                 label(
                     ui,
                     w - 37.,
@@ -99,12 +161,10 @@ impl App {
                     x + 18.,
                     w - 49.,
                     y + 10.,
-                    if active {
-                        "Atual"
-                    } else if item.manual {
-                        "Inserção manual"
+                    if active || item.manual {
+                        origin
                     } else {
-                        item.track.artist.as_deref().unwrap_or("Contexto")
+                        artist
                     },
                     12.,
                     MUTED,

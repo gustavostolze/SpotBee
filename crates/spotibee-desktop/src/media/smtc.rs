@@ -69,7 +69,7 @@ pub(super) fn start(
     let config = PlatformConfig {
         hwnd: Some(handle.hwnd.get() as *mut _),
         dbus_name: "spotibee",
-        display_name: "Spotibee",
+        display_name: "SpotBee",
     };
     let mut smtc = match MediaControls::new(config) {
         Ok(value) => value,

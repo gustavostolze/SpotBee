@@ -7,6 +7,8 @@ pub(super) enum Action {
     Select(Id, bool),
     Play,
     Toggle,
+    Inspect,
+    Zoom,
     Artist(i64),
     Album(i64),
     Enqueue(bool),
@@ -66,7 +68,7 @@ pub(super) fn rating(ui: &Ui, id: Id, area: Rect, value: Option<u8>) -> Option<A
         area.center(),
         Align2::CENTER_CENTER,
         value.map_or_else(|| "—".to_owned(), stars),
-        FontId::proportional(14.),
+        FontId::proportional(13.5),
         if value.is_some() { GOLD } else { MUTED },
     );
     Popup::menu(&response).show(choices).and_then(|r| r.inner)
@@ -89,6 +91,8 @@ pub(super) fn options(
 ) -> Option<Action> {
     let mut action = None;
     for (label, choice) in [
+        ("Ver detalhes", Action::Inspect),
+        ("Ampliar capa", Action::Zoom),
         ("Reproduzir agora", Action::Play),
         ("Tocar a seguir", Action::Enqueue(true)),
         ("Adicionar ao fim da fila", Action::Enqueue(false)),
@@ -102,7 +106,9 @@ pub(super) fn options(
         ),
         ("Remover desta coleção", Action::Remove),
     ] {
-        if (!removable && choice == Action::Remove) || (group && choice == Action::Play) {
+        if (matches!(choice, Action::Inspect | Action::Zoom) && (!track || group))
+            || (!removable && choice == Action::Remove)
+        {
             continue;
         }
         let button = ui.button(label);
@@ -140,7 +146,7 @@ fn link(ui: &Ui, id: Id, area: Rect, value: Option<&str>, color: Color32) -> boo
         area.right(),
         area.center().y,
         value.unwrap_or("—"),
-        14.,
+        13.5,
         if hover { GOLD } else { color },
     );
     response.is_some_and(|r| r.clicked())
@@ -154,6 +160,88 @@ fn indicator(active: Option<PlaybackStatus>, hover: bool) -> Option<Icon> {
         (Some(PlaybackStatus::Paused), false) => Some(Icon::Pause),
         _ => None,
     }
+}
+
+pub(super) fn tile(
+    ui: &Ui,
+    art: &mut Artwork,
+    area: Rect,
+    item: &LibraryTrack,
+    index: usize,
+    selected: bool,
+    active: Option<PlaybackStatus>,
+) -> Action {
+    let id = ui.make_persistent_id(("tile", index, item.track.id, item.occurrence_id));
+    let response = ui
+        .interact(area, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let artist = item.track.artist.as_deref().unwrap_or("Sem artista");
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            Role::Button,
+            true,
+            selected,
+            format!("{} · {artist}", item.track.title),
+        )
+    });
+    let fill = if selected {
+        SELECTED
+    } else if response.hovered() {
+        LINE
+    } else if active.is_some() {
+        CURRENT
+    } else {
+        CARD
+    };
+    ui.painter().rect_filled(area, 6., fill);
+    let size = (area.height() - 46.).min(area.width() - 12.);
+    let image = rect(area.center().x - size / 2., area.top() + 5., size, size);
+    cover(ui, art, item.artwork_cache_path.as_deref(), image);
+    stage::zoom_target(ui, item.artwork_cache_path.as_deref(), image);
+    let text = area.left() + 6.;
+    cell(
+        ui,
+        text,
+        area.right() - 5.,
+        area.bottom() - 29.,
+        &item.track.title,
+        13.,
+        if active.is_some() { GOLD } else { WHITE },
+    );
+    cell(
+        ui,
+        text,
+        area.right() - 5.,
+        area.bottom() - 12.,
+        artist,
+        11.,
+        SUB,
+    );
+    if active.is_some() {
+        let center = image.right_bottom() - vec2(15., 15.);
+        ui.painter().circle_filled(center, 13., GOLD);
+        icon(
+            ui,
+            if active == Some(PlaybackStatus::Playing) {
+                Icon::Play
+            } else {
+                Icon::Pause
+            },
+            Rect::from_center_size(center, Vec2::splat(16.)),
+        );
+    }
+    focus_outline(ui, &response, area);
+    if let Some(a) = menu(&response, true, item.added_local.is_some()) {
+        return a;
+    }
+    if response.clicked_by(PointerButton::Primary) {
+        return Action::Select(id, response.double_clicked());
+    }
+    if response.clicked() {
+        return Action::Play;
+    }
+    response.on_hover_text(format!("{} · {artist}", item.track.title));
+    Action::None
 }
 
 pub(super) fn draw(
@@ -192,10 +280,10 @@ pub(super) fn draw(
     let hover = ui.rect_contains_pointer(area);
     if selected || hover || active.is_some() {
         let fill = match (selected, hover) {
-            (true, true) => Color32::from_rgb(69, 72, 84),
-            (true, false) => Color32::from_rgb(53, 56, 68),
+            (true, true) => SELECTED.gamma_multiply(1.18),
+            (true, false) => SELECTED,
             (_, true) => LINE,
-            _ => Color32::from_rgb(57, 47, 32),
+            _ => CURRENT,
         };
         ui.painter()
             .rect_filled(area.shrink2(vec2(0., 1.)), 6., fill);
@@ -225,7 +313,7 @@ pub(super) fn draw(
                 pos2(x + 12., y),
                 13.,
                 if active.is_some() || play.hovered() {
-                    GOLD
+                    PROGRESS
                 } else {
                     WHITE
                 },
@@ -238,13 +326,18 @@ pub(super) fn draw(
             x,
             y,
             &(index + 1).to_string(),
-            if index >= 99999 { 10. } else { 12. },
+            if index >= 99999 { 10. } else { 11. },
             MUTED,
         );
     }
     cover(
         ui,
         artwork,
+        item.artwork_cache_path.as_deref(),
+        rect(x + 44., y - size / 2., size, size),
+    );
+    stage::zoom_target(
+        ui,
         item.artwork_cache_path.as_deref(),
         rect(x + 44., y - size / 2., size, size),
     );
@@ -260,7 +353,7 @@ pub(super) fn draw(
             y
         },
         &track.title,
-        14.,
+        13.5,
         if active.is_some() { GOLD } else { WHITE },
     );
     let mut artist_clicked = layout.stacked
@@ -311,7 +404,7 @@ pub(super) fn draw(
             if matches!(field, Added | Last) {
                 12.
             } else {
-                14.
+                13.5
             },
             MUTED,
         );

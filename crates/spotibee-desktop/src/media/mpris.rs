@@ -38,7 +38,7 @@ impl Root {
     }
     #[zbus(property)]
     fn identity(&self) -> &str {
-        "Spotibee"
+        "SpotBee"
     }
     #[zbus(property)]
     fn supported_uri_schemes(&self) -> Vec<String> {

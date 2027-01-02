@@ -77,6 +77,26 @@ pub struct ScanReport {
     pub elapsed: Duration,
 }
 
+/// Dimensões combinadas antes da paginação. A nota usa a escala 0–100 do catálogo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facets {
+    pub genres: Vec<String>,
+    pub formats: Vec<String>,
+    pub from_year: Option<i32>,
+    pub to_year: Option<i32>,
+    pub rating: RatingFilter,
+    pub favorites: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RatingFilter {
+    #[default]
+    Any,
+    Unrated,
+    Exact(u8),
+    AtLeast(u8),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Collection {
     #[default]
@@ -91,17 +111,41 @@ pub enum Collection {
     TopTracks,
     Rated,
     Ordered(Box<Collection>, TrackOrder),
+    Filtered(Box<Collection>, Box<Facets>),
 }
 
 impl Collection {
     pub fn base(&self) -> &Self {
         match self {
-            Self::Ordered(source, _) => source.base(),
+            Self::Ordered(source, _) | Self::Filtered(source, _) => source.base(),
             source => source,
         }
     }
 
+    pub fn facets(&self) -> Option<&Facets> {
+        match self {
+            Self::Filtered(_, facets) => Some(facets),
+            Self::Ordered(source, _) => source.facets(),
+            _ => None,
+        }
+    }
+
+    pub fn filtered(self, facets: Facets) -> Self {
+        let source = match self {
+            Self::Filtered(source, _) => *source,
+            other => other,
+        };
+        if facets == Facets::default() {
+            source
+        } else {
+            Self::Filtered(Box::new(source), Box::new(facets))
+        }
+    }
+
     pub fn ordered(&self, order: Option<TrackOrder>) -> Self {
+        if let Self::Filtered(source, facets) = self {
+            return Self::Filtered(Box::new(source.ordered(order)), facets.clone());
+        }
         match order {
             Some(order) => Self::Ordered(Box::new(self.base().clone()), order),
             None => self.base().clone(),
@@ -111,6 +155,7 @@ impl Collection {
     pub fn order(&self) -> Option<TrackOrder> {
         match self {
             Self::Ordered(_, order) => Some(*order),
+            Self::Filtered(source, _) => source.order(),
             _ => None,
         }
     }

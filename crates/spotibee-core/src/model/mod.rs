@@ -4,8 +4,9 @@ pub mod smart;
 pub mod track;
 
 pub use library::{
-    Artwork, Collection, CoverEdit, Directory, Entry, HomeShortcut, LibraryRoot, ListTracksFilter,
-    PlaylistOccurrence, PlaylistSummary, ScanProgress, ScanReport, SortKey, TrackOrder,
+    Artwork, Collection, CoverEdit, Directory, Entry, Facets, HomeShortcut, LibraryRoot,
+    ListTracksFilter, PlaylistOccurrence, PlaylistSummary, RatingFilter, ScanProgress, ScanReport,
+    SortKey, TrackOrder,
 };
 pub use playback::{
     Occurrence, PendingOccurrence, PlaybackSnapshot, PlaybackState, PlaybackStatus, PlayerEvent,

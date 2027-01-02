@@ -49,6 +49,7 @@ pub(crate) struct Panels {
     protected: bool,
     tables: [std::collections::BTreeMap<String, columns::Table>; 3],
     profiles: [Option<Profile>; 3],
+    covers: [bool; 3],
     pub(crate) close_to_tray: bool,
     pub(crate) recursive: bool,
     reduced: bool,
@@ -73,6 +74,7 @@ impl Default for Panels {
             protected: false,
             tables: Default::default(),
             profiles: [None; 3],
+            covers: [false; 3],
             close_to_tray: true,
             recursive: true,
             profile: None,
@@ -183,10 +185,21 @@ impl Panels {
         table
     }
 
+    pub(super) fn covers(&mut self) -> &mut bool {
+        &mut self.covers[self.profile.unwrap_or_default()]
+    }
+
     fn reset_layout(&mut self) {
+        self.covers.fill(false);
         self.tables = Default::default();
         self.profiles.fill(None);
         self.profile = None;
+    }
+
+    pub(super) fn inspect(&mut self) {
+        self.queue = false;
+        self.right.open = true;
+        self.left.dismiss();
     }
 
     pub(super) fn toggle_queue(&mut self) {
@@ -252,10 +265,97 @@ impl Panels {
     }
 }
 
+/// Destinos do trilho e do painel usam os mesmos alvos de clique e desenho.
+pub(super) struct Navigation {
+    pub large: bool,
+    pub home: Rect,
+    pub menu: Rect,
+    pub music: Rect,
+    pub artists: Rect,
+    pub albums: Rect,
+    pub favorites: Rect,
+    pub folders: Rect,
+    pub import: Rect,
+    pub add: Option<Rect>,
+}
+
+impl Navigation {
+    pub fn new(left: f32, h: f32) -> Self {
+        let expanded = left >= 200.;
+        let large = expanded && h >= 452.;
+        let short = h < 355.;
+        let first = if large {
+            179.
+        } else if short {
+            104.
+        } else {
+            124.
+        };
+        let row = |i: f32| {
+            rect(
+                12.,
+                first + i * if short { 42. } else { 45. },
+                left - 24.,
+                41.,
+            )
+        };
+        let favorites = row(3.);
+        let menu = rect(
+            18.,
+            if large {
+                128.
+            } else if short {
+                62.
+            } else {
+                75.
+            },
+            36.,
+            36.,
+        );
+        let add = if large {
+            Some(rect(left - 54., 368., 32., 32.))
+        } else if expanded {
+            Some(rect(left - 48., 17., 32., 32.))
+        } else if h >= 396. {
+            Some(rect(20., 311., 32., 32.))
+        } else {
+            None
+        };
+        let top = h - if short { 48. } else { 50. };
+        let paired = top < if large { 448. } else { 390. };
+        let (folders, import) = if paired {
+            (rect(2., top, 32., 41.), rect(36., top, left - 38., 41.))
+        } else {
+            (
+                rect(12., top - 45., left - 24., 41.),
+                rect(12., top, left - 24., 41.),
+            )
+        };
+        Self {
+            large,
+            home: rect(
+                10.,
+                8.,
+                left - if expanded && !large { 62. } else { 20. },
+                menu.top() - 10.,
+            ),
+            menu,
+            music: row(0.),
+            artists: row(1.),
+            albums: row(2.),
+            favorites,
+            folders,
+            import,
+            add,
+        }
+    }
+}
+
 fn button(ui: &Ui, area: Rect, key: &str, active: bool) -> Response {
     let r = hit(ui, area, key).on_hover_text(key);
-    if r.hovered() || active {
-        ui.painter().rect_filled(area, 6., LINE);
+    if r.hovered() || active || key == "Biblioteca" {
+        ui.painter()
+            .rect_filled(area, 6., if r.hovered() { LINE } else { SEARCH });
     }
     focus_outline(ui, &r, area);
     r
@@ -263,8 +363,15 @@ fn button(ui: &Ui, area: Rect, key: &str, active: bool) -> Response {
 
 fn pin(ui: &Ui, side: &mut Side, area: Rect, key: &str) {
     let r = button(ui, area, key, side.pinned);
+    pin_icon(ui, area, side.pinned);
+    if r.clicked() {
+        side.pinned = !side.pinned;
+    }
+}
+
+pub(super) fn pin_icon(ui: &Ui, area: Rect, pinned: bool) {
     let p = area.center();
-    let stroke = Stroke::new(1.8, if side.pinned { GOLD } else { SUB });
+    let stroke = Stroke::new(1.8, if pinned { GOLD } else { SUB });
     for (a, b) in [
         ((-5., -7.), (5., -7.)),
         ((-3., -7.), (-4., 2.)),
@@ -275,11 +382,7 @@ fn pin(ui: &Ui, side: &mut Side, area: Rect, key: &str) {
         ui.painter()
             .line_segment([p + vec2(a.0, a.1), p + vec2(b.0, b.1)], stroke);
     }
-    if r.clicked() {
-        side.pinned = !side.pinned;
-    }
 }
-
 fn resize(ui: &Ui, side: &mut Side, x: f32, h: f32, right: bool) {
     let r = ui
         .interact(
@@ -288,14 +391,40 @@ fn resize(ui: &Ui, side: &mut Side, x: f32, h: f32, right: bool) {
             Sense::drag(),
         )
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
-    let highlight = r.hovered() || r.dragged();
+    let name = if right {
+        "Largura do painel direito (px)"
+    } else {
+        "Largura da biblioteca (px)"
+    };
+    r.widget_info(|| WidgetInfo::slider(true, side.width.round() as f64, name));
+    let mut delta = r.drag_delta().x;
+    if r.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                r.id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+        delta += ui.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                -8.
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                8.
+            } else {
+                0.
+            }
+        });
+    }
+    let highlight = r.hovered() || r.dragged() || r.has_focus();
     ui.painter().rect_filled(
         rect(x, 0., if highlight { 2. } else { 1. }, h),
         0.,
         if highlight { GOLD } else { LINE },
     );
-    if r.dragged() {
-        let delta = r.drag_delta().x;
+    if delta != 0. {
         side.width = if right {
             (side.width - delta).clamp(252., 400.)
         } else {
@@ -312,8 +441,9 @@ impl App {
         ui.interact(area, ui.make_persistent_id("nav_bg"), Sense::CLICK);
         let mut panel = ui.new_child(UiBuilder::new().max_rect(area));
         panel.set_clip_rect(area);
-        self.nav(&mut panel, h, nav);
-        let toggle = rect(18., 73., 36., 36.);
+        let navigation = Navigation::new(nav, h);
+        self.nav(&mut panel, nav, &navigation);
+        let toggle = navigation.menu;
         let left = button(ui, toggle, "Biblioteca", self.panels.left.open);
         let left = left.on_hover_text("Botão direito ou F10 para opções");
         let options = ui.make_persistent_id("options");
@@ -332,8 +462,22 @@ impl App {
                 self.panels.reset_layout();
                 ui.close();
             }
+            if ui
+                .add_enabled(
+                    !self.catalog.smart_busy,
+                    Button::new("Nova playlist inteligente"),
+                )
+                .clicked()
+            {
+                self.catalog.smart = Some(Default::default());
+                ui.close();
+            }
             if ui.button("Nova playlist").clicked() {
                 self.catalog.picker(true, None);
+                ui.close();
+            }
+            if ui.button("Áudio…").clicked() {
+                self.open_audio();
                 ui.close();
             }
             ui.menu_button("ReplayGain", |ui| {
@@ -435,16 +579,37 @@ impl App {
                     "Ctrl+A · Selecionar tudo",
                     "Shift+F10 · Ações da seleção",
                     "Alt+Esquerda e direita · Histórico",
+                    "Alt+Enter · Ver detalhes da seleção",
+                    "F11 · Tela cheia",
                 ] {
                     ui.label(hint);
                 }
             });
         });
-        for y in [85., 91., 97.] {
+        for y in [-6., 0., 6.] {
+            let y = toggle.center().y + y;
             ui.painter()
                 .line_segment([pos2(27., y), pos2(45., y)], Stroke::new(1.8, SUB));
         }
-        if left.clicked() {
+        if nav < 200. && !self.panels.left.open {
+            Popup::menu(&left)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(213.);
+                    ui.horizontal(|ui| {
+                        self.cover_toggle(ui);
+                        if ui.button("Biblioteca").clicked() {
+                            self.panels.manual_left = true;
+                            self.panels.left.toggle(&mut self.panels.right);
+                            ui.close();
+                        }
+                        if ui.button("×").clicked() {
+                            ui.close();
+                        }
+                    });
+                    self.side_list(ui, 148.);
+                });
+        } else if left.clicked() {
             self.panels.manual_left = true;
             self.panels.left.toggle(&mut self.panels.right);
         }
@@ -453,7 +618,7 @@ impl App {
             pin(
                 ui,
                 &mut self.panels.left,
-                rect(nav - 46., 73., 36., 36.),
+                rect(nav - 46., toggle.top(), 36., 36.),
                 "Fixar biblioteca",
             );
             self.panels.manual_left |= pinned != self.panels.left.pinned;
@@ -493,6 +658,52 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capas_por_perfil_sobrevivem_a_reabertura() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("library.db");
+        let mut p = Panels::default();
+        p.switch(900.);
+        *p.covers() = true;
+        p.switch(480.);
+        assert!(!*p.covers());
+        p.save(&db)?;
+        let mut p = Panels::load(&db);
+        p.switch(900.);
+        assert!(*p.covers());
+        p.reset_layout();
+        p.switch(900.);
+        assert!(!*p.covers());
+        Ok(())
+    }
+
+    #[test]
+    fn trilho_mantem_destinos_separados_durante_redimensionamento() {
+        for width in [72., 136., 204., 340.] {
+            for height in 324..=710 {
+                let nav = Navigation::new(width, height as f32);
+                let mut areas = vec![
+                    nav.home,
+                    nav.menu,
+                    nav.music,
+                    nav.artists,
+                    nav.albums,
+                    nav.favorites,
+                    nav.folders,
+                    nav.import,
+                ];
+                areas.extend(nav.add);
+                for (i, r) in areas.iter().enumerate() {
+                    assert!(r.bottom() <= height as f32 && r.right() <= width);
+                    assert!(
+                        areas[..i].iter().all(|a| !a.intersects(*r)),
+                        "{width} × {height} {r:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn temporario_interrompido_nao_substitui_preferencias() -> io::Result<()> {
@@ -570,6 +781,39 @@ mod tests {
         assert!(panels.right.open);
         panels.right.dismiss();
         assert!(panels.right.open);
+    }
+
+    #[test]
+    fn setas_redimensionam_divisores_focados_em_sentidos_opostos() {
+        for right in [false, true] {
+            let ctx = Context::default();
+            let mut side = Side::new(300., true);
+            for key in [None, Some(Key::ArrowRight)] {
+                let events = key
+                    .into_iter()
+                    .map(|key| Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        physical_key: None,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .collect();
+                ctx.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let id = ui.make_persistent_id(("resize", right));
+                        ui.memory_mut(|m| m.request_focus(id));
+                        resize(ui, &mut side, 300., 650., right);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(side.width, if right { 292. } else { 308. });
+        }
     }
 
     #[test]

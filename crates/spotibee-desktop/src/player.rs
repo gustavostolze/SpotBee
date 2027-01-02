@@ -63,6 +63,29 @@ impl Player {
         self.command(result);
     }
 
+    pub fn queue_selection(
+        &mut self,
+        config: &AppConfig,
+        (batch, first, action): (
+            spotibee_core::Batch,
+            TrackSummary,
+            crate::playlists::QueueAction,
+        ),
+    ) {
+        use crate::playlists::QueueAction;
+        let result = match action {
+            QueueAction::Play => {
+                self.origin = Some(batch.source.base().clone());
+                self.controller.play_batch(config.clone(), batch, first)
+            }
+            QueueAction::Enqueue(next) => {
+                self.controller
+                    .enqueue_batch(config.clone(), batch, first, next)
+            }
+        };
+        self.command(result);
+    }
+
     pub fn start_card(
         &mut self,
         config: &AppConfig,

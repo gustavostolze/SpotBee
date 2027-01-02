@@ -3,13 +3,8 @@ use crate::catalog::View;
 use spotibee_core::{Collection, Directory};
 
 impl App {
-    pub(super) fn destinations(&mut self, ui: &mut Ui, left: f32, h: f32) {
-        let short = h < 350.;
-        let area = if short {
-            rect(12., 212., left - 24., 35.)
-        } else {
-            rect(12., 216., left - 24., 41.)
-        };
+    pub(super) fn destinations(&mut self, ui: &mut Ui, left: f32, nav: &panels::Navigation) {
+        let area = nav.artists;
         let y = area.center().y;
         let r = hit(ui, area, "Artistas").on_hover_text("Artistas");
         if matches!(
@@ -17,18 +12,40 @@ impl App {
             Some(Directory::Artists | Directory::Discography(_))
         ) || matches!(self.catalog.view.source, Collection::Artist(_))
         {
-            ui.painter()
-                .rect_filled(area, 6., Color32::from_rgb(59, 49, 32));
+            ui.painter().rect_filled(area, 6., CHECKED);
         } else if r.hovered() {
             ui.painter().rect_filled(area, 6., LINE);
         }
         focus_outline(ui, &r, area);
         ui.painter()
             .circle_stroke(pos2(35., y - 5.), 5., Stroke::new(1.6, SUB));
-        ui.painter()
-            .line_segment([pos2(27., y + 6.), pos2(43., y + 6.)], Stroke::new(2., SUB));
-        if left > RAIL {
-            label(ui, 59., y, "Artistas", 15., SUB);
+        ui.painter().add(Shape::line(
+            (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 12.;
+                    pos2(35. + 9. * a.cos(), y + 11. - 8. * a.sin())
+                })
+                .collect(),
+            Stroke::new(1.7, SUB),
+        ));
+        let accent = pos2(43., y + 5.);
+        ui.painter().add(Shape::closed_line(
+            [
+                vec2(0., -3.5),
+                vec2(1., -1.),
+                vec2(3.5, 0.),
+                vec2(1., 1.),
+                vec2(0., 3.5),
+                vec2(-1., 1.),
+                vec2(-3.5, 0.),
+                vec2(-1., -1.),
+            ]
+            .map(|offset| accent + offset)
+            .to_vec(),
+            Stroke::new(1., SUB),
+        ));
+        if left >= 200. {
+            label(ui, 59., y, "Artistas", 14., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {
@@ -38,14 +55,13 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        let area = area.translate(vec2(0., if short { 37. } else { 46. }));
+        let area = nav.albums;
         let y = area.center().y;
         let r = hit(ui, area, "Álbuns").on_hover_text("Álbuns");
         if matches!(self.catalog.view.directory, Some(Directory::Albums))
             || matches!(self.catalog.view.source, Collection::Album(_))
         {
-            ui.painter()
-                .rect_filled(area, 6., Color32::from_rgb(59, 49, 32));
+            ui.painter().rect_filled(area, 6., CHECKED);
         } else if r.hovered() {
             ui.painter().rect_filled(area, 6., LINE);
         }
@@ -54,8 +70,8 @@ impl App {
             ui.painter()
                 .circle_stroke(pos2(35., y), radius, Stroke::new(1.6, SUB));
         }
-        if left > RAIL {
-            label(ui, 59., y, "Álbuns", 15., SUB);
+        if left >= 200. {
+            label(ui, 59., y, "Álbuns", 14., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {
@@ -65,20 +81,61 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        let area = if short {
-            area.translate(vec2(0., 37.))
-        } else {
-            rect(12., 305., left - 24., 38.)
-        };
+        let area = nav.favorites;
+        let r = hit(ui, area, "Favoritos").on_hover_text("Favoritos");
+        let active = matches!(self.catalog.view.source, Collection::Favorites);
+        if active || r.hovered() {
+            ui.painter()
+                .rect_filled(area, 6., if active { CHECKED } else { LINE });
+        }
+        focus_outline(ui, &r, area);
+        let ink = if active { GOLD } else { SUB };
+        let c = pos2(35., area.center().y);
+        let star = (0..10)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::PI / 5.;
+                c + vec2(a.sin(), -a.cos()) * if i % 2 == 0 { 11.5 } else { 4.6 }
+            })
+            .collect();
+        ui.painter()
+            .add(Shape::closed_line(star, Stroke::new(1.7, ink)));
+        if left >= 200. {
+            label(ui, 59., c.y, "Favoritos", 14., ink);
+        }
+        if r.clicked() {
+            self.catalog.visit(View {
+                title: "Favoritas".into(),
+                source: Collection::Favorites,
+                ..Default::default()
+            });
+            ui.ctx().request_repaint();
+        }
+        let area = nav.folders;
         let y = area.center().y;
         let r = hit(ui, area, "Pastas").on_hover_text("Pastas");
-        if r.hovered() || matches!(self.catalog.view.source, Collection::Folder(..)) {
+        if r.hovered()
+            || matches!(self.catalog.view.source, Collection::Folder(..))
+            || matches!(self.catalog.view.directory, Some(Directory::Roots))
+        {
             ui.painter().rect_filled(area, 6., LINE);
         }
         focus_outline(ui, &r, area);
-        icon(ui, Icon::Folder, rect(24., y - 12., 23., 23.));
-        if left > RAIL {
-            label(ui, 59., y, "Pastas", 15., SUB);
+        icon(
+            ui,
+            Icon::Directory,
+            rect(
+                if area.width() > 130. {
+                    24.
+                } else {
+                    area.center().x - 12.
+                },
+                y - 12.,
+                24.,
+                24.,
+            ),
+        );
+        if left >= 200. && area.width() > 130. {
+            label(ui, 59., y, "Pastas", 14., SUB);
         }
         if r.clicked() {
             self.catalog.visit(View {
@@ -88,8 +145,8 @@ impl App {
             });
             ui.ctx().request_repaint();
         }
-        if left > RAIL && h > 410. {
-            self.tree(ui, left, h);
+        if left >= 200. && nav.folders.top() > 421. {
+            self.tree(ui, left, nav.folders.top());
         }
     }
 
@@ -259,6 +316,29 @@ impl App {
         }
     }
 
+    pub(super) fn initials(ui: &Ui, name: &str, area: Rect, id: i64) {
+        let short: String = name
+            .split_whitespace()
+            .filter_map(|part| part.chars().next())
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+        let color = [
+            Color32::from_rgb(41, 125, 105),
+            Color32::from_rgb(48, 97, 164),
+            Color32::from_rgb(133, 70, 127),
+        ][id.rem_euclid(3) as usize];
+        ui.painter()
+            .circle_filled(area.center(), area.width() / 2., color);
+        ui.painter().text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            short,
+            semibold(area.width() * 0.31),
+            WHITE,
+        );
+    }
+
     pub(super) fn directory(&mut self, ui: &mut Ui, x: f32, width: f32, h: f32) {
         let count = self.catalog.count();
         cell(
@@ -267,7 +347,7 @@ impl App {
             x + width - 80.,
             103.,
             &self.catalog.view.title,
-            25.,
+            23.,
             WHITE,
         );
         label(ui, x + width - 73., 103., &count.to_string(), 14., MUTED);
@@ -296,10 +376,33 @@ impl App {
             scroll = scroll.vertical_scroll_offset(self.catalog.view.scroll);
         }
         let mut target = None;
-        let output = scroll.show_rows(&mut list, 56., count, |ui, range| {
-            self.catalog.visible(range.clone());
-            for i in range {
-                let (_, area) = ui.allocate_space(vec2(width + 12., 56.));
+        let compact = width < 440.
+            && matches!(
+                self.catalog.view.directory,
+                Some(Directory::Artists | Directory::TopArtists)
+            );
+        let cols = if compact { 2 } else { 1 };
+        let output = scroll.show_rows(&mut list, 56., count.div_ceil(cols), |ui, range| {
+            let items = range.start * cols..(range.end * cols).min(count);
+            self.catalog.visible(items.clone());
+            let mut row = Rect::NOTHING;
+            for i in items {
+                if i % cols == 0 {
+                    row = ui.allocate_space(vec2(width + 12., 56.)).1;
+                }
+                let area = if compact {
+                    rect(
+                        x + (i % 2) as f32 * (width + 8.) / 2.,
+                        row.top(),
+                        width / 2. - 4.,
+                        50.,
+                    )
+                } else {
+                    row
+                };
+                if compact {
+                    ui.painter().rect_filled(area, 8., CARD);
+                }
                 let Some(entry) = self.catalog.entry(i) else {
                     continue;
                 };
@@ -308,17 +411,34 @@ impl App {
                     ui.make_persistent_id(("entry", entry.id, i)),
                     Sense::click(),
                 );
+                r.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        true,
+                        format!("{} · {}", entry.name, entry.description),
+                    )
+                });
+                let r = r.on_hover_text(&entry.name);
                 if r.hovered() {
                     ui.painter().rect_filled(area, 6., LINE);
                 }
                 focus_outline(ui, &r, area);
                 let y = area.center().y;
-                cover(
-                    ui,
-                    &mut self.artwork,
-                    entry.cover.as_deref(),
-                    rect(x, y - 21., 42., 42.),
-                );
+                let (x, width) = if compact {
+                    (area.left() + 4., area.width() - 6.)
+                } else {
+                    (x, width)
+                };
+                if compact {
+                    Self::initials(ui, &entry.name, rect(x, y - 18., 36., 36.), entry.id);
+                } else {
+                    cover(
+                        ui,
+                        &mut self.artwork,
+                        entry.cover.as_deref(),
+                        rect(x, y - 21., 42., 42.),
+                    );
+                }
                 cell(ui, x + 55., x + width, y - 10., &entry.name, 16., WHITE);
                 cell(
                     ui,

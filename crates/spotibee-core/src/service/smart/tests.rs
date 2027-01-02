@@ -460,3 +460,49 @@ fn inteligente_primeira_abertura_invalida_preserva_sessao() -> Result<()> {
     assert_eq!(player.snapshot().status, crate::PlaybackStatus::Paused);
     Ok(())
 }
+
+#[test]
+fn lote_filtrado_preserva_3427_de_cem_mil() -> Result<()> {
+    let lib = scale()?;
+    lib.db
+        .conn()
+        .execute("UPDATE tracks SET codec='flac' WHERE id<=3427", [])?;
+    let source = Collection::LocalTracks.filtered(crate::Facets {
+        formats: vec!["FLAC".into()],
+        ..Default::default()
+    });
+    let (count, rows) = lib.collection_page(&source, "", 100, 3400)?;
+    assert_eq!((count, rows.len()), (3427, 27));
+    let batch = crate::Batch {
+        source,
+        query: String::new(),
+        selection: crate::Selection::new(3427, 0..3427),
+    };
+    lib.freeze_batch(&batch, lib.view_revision()?)?;
+    lib.apply_batch(&batch, crate::BatchAction::Favorite)?;
+    let n: usize = lib.db.conn().query_row(
+        "SELECT count(*) FROM favorites WHERE track_id<=3427",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(n, 3427);
+    Ok(())
+}
+
+#[test]
+fn sem_avaliacao_difere_de_nota_zero() -> Result<()> {
+    let lib = catalog()?;
+    for (rating, id) in [
+        (crate::RatingFilter::Unrated, 2),
+        (crate::RatingFilter::Exact(0), 1),
+    ] {
+        let source = Collection::LocalTracks.filtered(crate::Facets {
+            rating,
+            ..Default::default()
+        });
+        let (count, rows) = lib.collection_page(&source, "", 10, 0)?;
+        assert_eq!(count, 1);
+        assert_eq!(rows[0].track.id, id);
+    }
+    Ok(())
+}

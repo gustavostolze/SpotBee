@@ -4,6 +4,42 @@ use super::*;
 use crate::audio::output::write_audio_callback;
 
 #[test]
+fn saida_nova_nao_exige_callback_antes_do_primeiro_frame() {
+    let file = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+    crate::audio::decoder::tests::write_wav(file.path(), 48000, 1.);
+    let mut a = track(1, "A");
+    a.path = file.path().into();
+    let (events, rx) = mailbox::channel();
+    let clock = Arc::new(SharedAudioAtomics::new(0.));
+    let mut w = AudioWorker::new(mailbox::channel().1, events, clock.clone(), Arc::default());
+    let (device, mut input) = AudioOutput::simulated();
+    w.queue = PlaybackQueue::new(vec![a], 0);
+
+    // O dispositivo pode acordar só depois de o produtor preparar o áudio.
+    w.open_current_track_with(0, |_, _, _| Ok(device));
+    assert_eq!(w.status, PlaybackStatus::Playing);
+    w.pump_audio();
+    assert_eq!(clock.metrics().callbacks, 0);
+    assert!(!clock.is_flushing());
+    assert!(!w.confirmed);
+
+    write_audio_callback(&mut [0f32; 128], &mut input, &clock, 2);
+    w.pump_audio();
+    assert_eq!(clock.metrics().media_frames, 64);
+    assert_eq!(clock.metrics().underruns, 0);
+    assert!(w.confirmed);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        PlayerEvent::StateChanged(PlaybackStatus::Playing)
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(PlayerEvent::TrackChanged { .. })
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn primeiro_frame_confirma_inclusive_mudo_sem_duplicar_apos_pausa() {
     let file = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
     crate::audio::decoder::tests::write_wav(file.path(), 48000, 0.5);

@@ -157,6 +157,12 @@ impl Window {
 }
 
 fn icon() -> Vec<u8> {
+    if let Ok(img) = image::load_from_memory(crate::ui::assets::BEE) {
+        return img
+            .resize_exact(24, 24, image::imageops::FilterType::Lanczos3)
+            .to_rgba8()
+            .into_raw();
+    }
     let mut data = Vec::with_capacity(24 * 24 * 4);
     for y in 0..24i32 {
         for x in 0..24i32 {
@@ -188,7 +194,7 @@ mod tray {
             "spotibee".into()
         }
         fn title(&self) -> String {
-            "Spotibee".into()
+            "SpotBee".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             let mut data = icon();
@@ -205,7 +211,7 @@ mod tray {
             self.0.send(Command::Show);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            [("Mostrar Spotibee", Command::Show), ("Sair", Command::Quit)]
+            [("Mostrar SpotBee", Command::Show), ("Sair", Command::Quit)]
                 .into_iter()
                 .map(|(label, cmd)| {
                     ksni::menu::StandardItem {
@@ -262,11 +268,11 @@ mod tray {
     };
     pub type Handle = tray_icon::TrayIcon;
     pub fn start(events: Events) -> Option<Handle> {
-        let show = MenuItem::with_id("show", "Mostrar Spotibee", true, None);
+        let show = MenuItem::with_id("show", "Mostrar SpotBee", true, None);
         let quit = MenuItem::with_id("quit", "Sair", true, None);
         let menu = Menu::with_items(&[&show, &quit]).ok()?;
         let tray = TrayIconBuilder::new()
-            .with_tooltip("Spotibee")
+            .with_tooltip("SpotBee")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_icon(Icon::from_rgba(icon(), 24, 24).ok()?)

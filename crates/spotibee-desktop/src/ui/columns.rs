@@ -54,6 +54,8 @@ struct Column {
 pub(super) struct Table {
     columns: [Column; 12],
     compact: bool,
+    #[serde(default)]
+    grid: bool,
 }
 
 impl Default for Table {
@@ -65,6 +67,7 @@ impl Default for Table {
                 width,
             }),
             compact: false,
+            grid: false,
         }
     }
 }
@@ -74,6 +77,8 @@ pub(super) struct Layout {
     pub title_end: f32,
     pub stacked: bool,
     pub height: f32,
+    pub across: usize,
+    pub grid: bool,
 }
 
 pub(super) fn screen(source: &Collection, search: bool) -> &'static str {
@@ -105,7 +110,6 @@ impl Table {
     }
 
     pub fn edit(&mut self, ui: &mut Ui, dated: bool) {
-        ui.checkbox(&mut self.compact, "Linhas compactas");
         ui.label("Arraste os valores para ajustar a largura.");
         ui.label("O título ocupa o espaço restante.");
         let visible: Vec<_> = self
@@ -124,9 +128,11 @@ impl Table {
                         DragValue::new(&mut c.width)
                             .range(48..=360)
                             .fixed_decimals(0),
-                    );
+                    )
+                    .accessible_name(format!("Largura de {}", c.field.label()));
                     if ui
                         .add_enabled(position > 0, Button::new("Subir"))
+                        .accessible_name(format!("Subir {}", c.field.label()))
                         .on_hover_text("Mover para a esquerda")
                         .clicked()
                     {
@@ -134,6 +140,7 @@ impl Table {
                     }
                     if ui
                         .add_enabled(position + 1 < visible.len(), Button::new("Descer"))
+                        .accessible_name(format!("Descer {}", c.field.label()))
                         .on_hover_text("Mover para a direita")
                         .clicked()
                     {
@@ -145,9 +152,73 @@ impl Table {
         if let Some((a, b)) = swap {
             self.columns.swap(a, b);
         }
-        if ui.button("Restaurar colunas e densidade").clicked() {
-            *self = Self::default();
+        if ui.button("Restaurar colunas").clicked() {
+            self.columns = Self::default().columns;
         }
+    }
+
+    pub fn modes(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            ui.add_space(((ui.available_width() - 284.) / 2.).max(0.));
+            for (label, compact, grid, width) in [
+                ("Lista", false, false, 81.),
+                ("Compacta", true, false, 110.),
+                ("Grade", false, true, 81.),
+            ] {
+                let active = (self.compact, self.grid) == (compact, grid);
+                let color = if active { super::INK } else { super::SUB };
+                let fill = if active { super::GOLD } else { super::SEARCH };
+                let (area, r) = ui.allocate_exact_size(vec2(width, 31.), Sense::click());
+                r.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
+                let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                let p = ui.painter();
+                p.rect_filled(
+                    area,
+                    6.,
+                    if r.hovered() && !active {
+                        super::LINE
+                    } else {
+                        fill
+                    },
+                );
+                super::focus_outline(ui, &r, area);
+                let center = area.left_center() + vec2(16., 0.);
+                if grid {
+                    for x in [-4., 4.] {
+                        for y in [-4., 4.] {
+                            p.rect_filled(
+                                Rect::from_center_size(center + vec2(x, y), Vec2::splat(6.)),
+                                1.,
+                                color,
+                            );
+                        }
+                    }
+                } else {
+                    for i in -1..=1 {
+                        let c = center + vec2(0., i as f32 * if compact { 3.5 } else { 5. });
+                        p.line_segment(
+                            [c - vec2(7., 0.), c + vec2(7., 0.)],
+                            Stroke::new(if compact { 1.2 } else { 1.8 }, color),
+                        );
+                    }
+                }
+                p.text(
+                    center + vec2(15., 0.),
+                    Align2::LEFT_CENTER,
+                    label,
+                    super::semibold(12.),
+                    color,
+                );
+                if r.clicked() {
+                    self.compact = compact;
+                    self.grid = grid;
+                    changed = true;
+                }
+            }
+        });
+        changed
     }
 
     pub fn layout(&self, x: f32, width: f32, dated: bool) -> Layout {
@@ -192,7 +263,19 @@ impl Table {
             title_end,
             stacked: sizes[Artist as usize] == 0.
                 && self.columns.iter().any(|c| c.field == Artist && c.visible),
-            height: if self.compact { 36. } else { 50. },
+            grid: self.grid,
+            across: if self.grid {
+                ((width + 6.) / 126.).floor().clamp(2., 5.) as usize
+            } else {
+                1
+            },
+            height: if self.grid {
+                if width < 470. { 148. } else { 176. }
+            } else if self.compact {
+                if width < 470. { 35. } else { 37. }
+            } else {
+                50.
+            },
         }
     }
 }
@@ -209,7 +292,7 @@ mod tests {
         t.compact = true;
         let l = t.layout(0., 800., false);
         assert_eq!(l.cells[0].0, Album);
-        assert_eq!(l.height, 36.);
+        assert_eq!(l.height, 37.);
         assert!(l.cells.iter().any(|c| c.0 == Year));
         let narrow = t.layout(96., 360., true);
         assert!(narrow.stacked && narrow.title_end >= 284.);
@@ -217,5 +300,20 @@ mod tests {
         t.columns[0].field = Genre;
         t.validate();
         assert_eq!(t.layout(0., 740., false).height, 50.);
+    }
+
+    #[test]
+    fn preferencias_anteriores_preservam_modo_compacto() -> serde_json::Result<()> {
+        let mut old = serde_json::to_value(Table::default())?;
+        if let Some(fields) = old.as_object_mut() {
+            fields.remove("grid");
+        }
+        old["compact"] = true.into();
+        let mut table: Table = serde_json::from_value(old)?;
+        table.validate();
+        assert_eq!(table.layout(0., 800., false).height, 37.);
+        table.grid = true;
+        assert_eq!(table.layout(0., 376., false).across, 3);
+        Ok(())
     }
 }

@@ -56,7 +56,7 @@ Todas as decisões abaixo foram alinhadas e validadas antes do início da codifi
 ## 3. Checkpoint Atual (Estado do Repositório e Ambiente)
 
 **Data da âncora:** `2026-12-29`
-**Marco atual** — 2.10.4 concluída. A próxima entrega é a **2.10.5**. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) orientam as etapas 2.2 a 2.10. A execução nativa no Windows e as medições representativas seguem pendentes.
+**Marco atual** — 31 de 32 entregas da Fase 3 validadas em Linux. A **3.7.3** permanece em validação. A **2.10.5** tem homologação Windows separada. As [27 decisões do desktop](SPEC.md#8-decisões-do-desktop) continuam vigentes.
 
 ### Estrutura implementada em `/home/stolze/projects/music-software`
 
@@ -404,6 +404,14 @@ Os identificadores abaixo remetem às [decisões D01 a D27](SPEC.md#8-decisões-
 
 **2.10.4 concluída** — souvlaki e raw-window-handle conectam os controles à janela Win32 sem FFI no aplicativo. Conversões de comandos, posição e estado testadas no Linux. MPRIS revalidado com sessão em pausa. Binário e testes compilados para Windows x64 GNU, incluindo Clippy com Rust 1.95. O SMTC real aguarda o ensaio nativo da 2.10.5. Formatação, Clippy e 114 testes passaram no Linux.
 
+**2.10.5 em validação** — Alterações locais sobre `19aea74`. O decoder prepara até 250 ms antes do destino MP3 e descarta os frames anteriores ao ponto solicitado. Em três sinais sintéticos (CBR 64 e 192 kbps e VBR), 15 saltos reproduziram exatamente as 4.096 amostras PCM de referência por salto. O Symphonia ainda avisa sobre o reservatório durante a preparação. Quando o Lofty falha na leitura de propriedades ADTS, a alternativa valida codec e primeiro pacote com Symphonia, preserva a leitura das tags e usa duração estimada. Testado também AAC inválido.
+
+No Linux, formatação, Clippy e 116 testes passaram. Rust 1.89 passou no core e CLI e 1.95 no workspace. Builds release Linux e Windows x64 GNU concluídas. Testes do workspace compilados para Windows e Clippy do desktop aprovado nesse alvo. No Linux com Xvfb, a automação em volume zero percorreu AAC, FLAC, M4A, MP3, Ogg Vorbis e WAV até parar, com pausa e seek verificados via MPRIS. Uma configuração ALSA sem saída utilizável exibiu o erro e preservou a navegação. Inspeção visual a 100%, 125%, 150% e 200%, incluindo 768 × 1336 a 150%.
+
+Medições release em Linux, Xvfb e catálogo temporário de 10 mil entradas por links físicos com 100 capas. Scan inicial em 1,95 s e incremental em 0,22 s. Com NVIDIA via Zink, mediana de 310 ms até a janela visível em cinco reaberturas, todas pausadas. Em 1280 × 800, CPU do processo em relação a um núcleo e RSS total com o driver incluído. Rolagem contínua de ida e volta por 10,23 s usou 99,1%, reprodução por 15 s usou 14,7% com 314,2 MiB e pausa por 3 s usou 0,33%. O custo de rolagem merece comparação em tela física. Por software, RSS de 137,9 MiB na Home, 142,2 MiB após rolar as capas e 152,2 MiB com a fila carregada. Em 144 s de reprodução e 12 transições, o RSS passou de 152,8 para 152,7 MiB. O ensaio curto não permite concluir estabilidade por horas.
+
+**Pendências do aceite** — Executar nativamente no Windows x64, incluindo SMTC, bandeja, escalas, áudio e desempenho. Ouvir os seis formatos, transições e saltos MP3 nos dois sistemas. A 2.10.5 permanece aberta e sem commit.
+
 #### Ideias futuras sem etapa definida
 
 Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, geração inteligente de playlists e continuação automática opcional. Na Fase 2, a reprodução termina ao esgotar a fila com repetição desligada. A retomada ao abrir é uma preferência futura distinta da continuação ao fim da fila.
@@ -476,6 +484,8 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 - [ ] **3.7.3** Concluir a matriz de compatibilidade, a saída física e a escuta da candidata no Linux e no Windows. Manter a homologação da 2.10.5 separada.
 
+**3.7.3 em validação · 30/12/2026** — RC2 sobre `1e082f2`. Corrigida pausa intermitente antes do primeiro callback em saída recém-aberta. Regressão reproduzida antes e aprovada após a correção. Linux passou por formatação, Clippy, 242 testes em debug e release, 193 com Rust 1.89 no core e CLI e 242 com Rust 1.95 no workspace. Sinais sintéticos, PCM, MPRIS isolado, bandeja simulada, escalas virtuais, monitoramento e saída USB com volume zero exercitados. Release, testes compilados e Clippy para Windows x64 GNU passaram. A nova hora integrada passou com 985 inícios, 172.359.365 frames de mídia, zero faltas e reabertura pausada a 3652 ms. A escuta ficou manual. Faltam o despertar da saída após suspensão natural, outros cenários físicos, volume removível e Windows nativo com SMTC.
+
 **Escopo planejado:**
 - **Gapless playback:** pré-abertura da próxima faixa na thread decodificadora alimentando o mesmo ring buffer `rtrb` sem reinicializar o stream `cpal`.
 - **ReplayGain:** aplicação de ganho por faixa ou álbum no estágio DSP usando os metadados já persistidos no SQLite desde a Fase 1 (com proteção contra clipping via peak).
@@ -499,4 +509,32 @@ Explorar rádios dinâmicas, recomendações, redescoberta da biblioteca local, 
 
 ## 5. Como Retomar em um Novo Chat
 
-**Próximo passo previsto · 2.10.5.** Conferir o histórico, a árvore de trabalho e as decisões da SPEC antes de retomar. Validar áudio, compatibilidade, escalas e desempenho em ambos os sistemas.
+**Fase 3 · retomar pela 3.7.3.** Conferir o estado local e o patch da candidata antes de recompilar. Usar a matriz da RC2 da nota 17 do Mega Brain, com binários isolados em `target/validacao-fase-3/retomada-373-bvDfv8/rc2/`. Preservar o kit e o diff anterior da 2.10.5. A escuta Linux já aprovada pertence à Fase 2. Manter a entrega aberta até o aceite da mesma candidata nos dois sistemas.
+
+**Próximo passo previsto · 2.10.5.** Revisar as alterações locais de MP3 e AAC sobre `19aea74` e as evidências da seção 2.10. Concluir a escuta nos dois sistemas e a validação nativa no Windows antes de marcar a entrega e fazer o commit.
+
+## SpotBee · trilha da interface desktop
+
+Implementação local em validação, independente da 2.10.5 e da 3.7.3. Os itens abaixo agrupam as 22 entregas da nota 19. A marcação depende das respectivas provas de aceite.
+
+- [x] UI.01 · Registrar referência Linux automatizada com dados descartáveis, capturas, árvore AT-SPI e medições de repouso. [Roteiro](pocs/desktop/README.md#referência-automatizada-do-spotbee).
+- [ ] UI.02–05 · Conferir tema, painéis, transporte, tela cheia e Início em janela nativa e diferentes escalas.
+- [ ] UI.06–08 · Verificar inspeção durante o avanço, fila por ocorrência e navegação com leitor de tela.
+- [ ] UI.09–12 · Completar matriz de facetas, modos, lotes e edição de capas, incluindo erros e concorrência.
+- [ ] UI.13.1–13.4 · Homologar troca e recuperação de saída, ReplayGain, equalização e conflitos de presets.
+- [ ] UI.14.1–14.4 · Validar coleções dinâmicas, editor de regras, pastas e recuperação do monitoramento.
+- [ ] UI.15–16 · Conferir integrações do sistema, fidelidade visual, desempenho e acessibilidade no Linux e Windows nativos.
+
+### Verificações concluídas em ambiente isolado no Linux
+
+- [x] UI.02 e UI.10 · Percorrer os cinco submenus com teclado e conferir o retorno de foco via AT-SPI com Orca sem voz em quatro tamanhos.
+- [x] UI.10 e UI.12 · Exercitar os três modos em oito contextos e cancelar a restauração de um mosaico de quatro capas sem perder a ilustração.
+- [x] UI.13.4 e UI.14 · Provocar conflitos de preset e regra pela CLI, conferir a prévia composta, paginar e copiar 57 faixas e verificar a persistência de uma raiz monitorada após reabrir.
+- [x] UI.16 · Medir custo de desenho durante rolagem com renderização por software. A apresentação de quadros e o uso de recursos com aceleração nativa permanecem em validação.
+- [x] UI.16 · Comparar as 22 pranchas em duas rodadas com a mesma biblioteca sintética. Conferir a posição das quatro bordas em oito diálogos de playlist e quatro menus de filtros a 100% e verificar abertura dos filtros a 125%, 150% e 200%. [Roteiro da auditoria](pocs/desktop/README.md#auditoria-das-pranchas).
+
+### Revisão das 37 pranchas
+
+- [x] Implementar ampliação, reprodução na janela, forma de onda, entrada imersiva, miniplayer, playlists com capas, atalhos e artistas responsivos.
+- [x] Adicionar [cenário isolado de reprodução](pocs/desktop/README.md#revisão-de-37-pranchas) e testes de cancelamento, preferências e respostas atrasadas.
+- [ ] Homologar com compositor nativo em Linux e Windows, incluindo prioridade, decoração, reconexão de monitores, acessibilidade e consumo durante reprodução. Manter o aceite visual e a RC2 independentes.

@@ -10,7 +10,13 @@ pub(super) enum Action {
     Volume(i32),
 }
 
-fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Response, Option<f32>) {
+pub(super) fn slider(
+    ui: &Ui,
+    key: &str,
+    area: Rect,
+    value: f32,
+    enabled: bool,
+) -> (Response, Option<f32>) {
     let mut r = ui.interact(
         area,
         ui.make_persistent_id(key),
@@ -56,11 +62,28 @@ fn slider(ui: &Ui, key: &str, area: Rect, value: f32, enabled: bool) -> (Respons
     if enabled {
         focus_outline(ui, &r, area.expand2(vec2(9., 0.)));
         ui.painter()
-            .rect_filled(rect(area.left(), y - 2., width, 4.), 2., GOLD);
+            .rect_filled(rect(area.left(), y - 2., width, 4.), 2., PROGRESS);
         ui.painter()
-            .circle_filled(pos2(area.left() + width, y), 5., GOLD);
+            .circle_filled(pos2(area.left() + width, y), 5., PROGRESS);
     }
     (r, input)
+}
+
+pub(super) fn fullscreen_icon(ui: &Ui, full: Rect, active: bool) {
+    for dx in [-1., 1.] {
+        for dy in [-1., 1.] {
+            let corner = full.center() + vec2(dx, dy) * if active { 4. } else { 9. };
+            let length = if active { 5. } else { -5. };
+            ui.painter().add(Shape::line(
+                vec![
+                    corner + vec2(dx * length, 0.),
+                    corner,
+                    corner + vec2(0., dy * length),
+                ],
+                Stroke::new(1.7, SUB),
+            ));
+        }
+    }
 }
 
 fn adjusted_volume(volume: f32, steps: i32) -> f32 {
@@ -77,6 +100,14 @@ fn cycle(mode: RepeatMode) -> RepeatMode {
 
 pub(super) fn height(w: f32) -> f32 {
     if w < 900. { 156. } else { 96. }
+}
+
+fn add_center(w: f32, span: f32) -> f32 {
+    if w < 900. {
+        (w - 278.).min(305.)
+    } else {
+        (w / 2. - span - 71.).min(305.)
+    }
 }
 
 impl App {
@@ -116,27 +147,45 @@ impl App {
         let compact = w < 900.;
         let top = y;
         ui.painter()
-            .rect_filled(rect(0., y, w, height(w)), 0., Color32::from_rgb(30, 31, 37));
+            .rect_filled(rect(0., y, w, height(w)), 0., PANEL);
         ui.painter().rect_filled(rect(0., y, w, 1.), 0., LINE);
         let current = self.player.snapshot.current_track.as_ref();
         let status = self.player.snapshot.status;
         let playing = status == PlaybackStatus::Playing;
         let stopped = status == PlaybackStatus::Stopped;
         let span = if compact {
-            cx - 80.
+            cx - if w < 600. { 64. } else { 80. }
         } else {
             (cx - 300.).min(w * 0.195)
         };
-        let title_end = if compact { w - 245. } else { cx - span - 68. };
-        let y = if compact { top - 12. } else { top };
+        let title_end = add_center(w, span) + 17.;
+        let y = if compact { top - 9. } else { top };
         let path = self
             .catalog
             .detail
             .as_ref()
+            .filter(|d| current.is_some_and(|track| track.id == d.id))
             .and_then(|d| d.artwork_cache_path.as_deref());
-        cover(ui, &mut self.artwork, path, rect(24., y + 18., 60., 60.));
+        let small = w < 600.;
+        let cover_rect = if small {
+            rect(14., top + 12., 54., 54.)
+        } else {
+            rect(24., y + 18., 60., 60.)
+        };
+        let text_x = if small { 80. } else { 99. };
+        cover(ui, &mut self.artwork, path, cover_rect);
+        let open =
+            hit(ui, cover_rect, "Abrir reprodução na janela").on_hover_text(if current.is_some() {
+                "Reprodução na janela"
+            } else {
+                "Nenhuma faixa"
+            });
+        focus_outline(ui, &open, cover_rect);
+        if open.clicked() && current.is_some() {
+            self.stage.enter(ui.ctx(), false);
+        }
         if let Some(track) = current {
-            let plus = rect(title_end - 32., y + 22., 30., 30.);
+            let plus = rect(title_end - 32., y + 33., 30., 30.);
             let add =
                 hit(ui, plus, "add_playlist").on_hover_text("Adicionar à playlist ou Favoritas");
             focus_outline(ui, &add, plus);
@@ -153,24 +202,37 @@ impl App {
             }
             let title_end = title_end - 35.;
             let title = ui.interact(
-                rect(99., y + 24., title_end - 99., 25.),
+                rect(text_x, y + 24., title_end - text_x, 25.),
                 ui.make_persistent_id("playing_title"),
                 Sense::CLICK,
             );
+            title.widget_info(|| WidgetInfo::labeled(Role::Button, true, &track.title));
+            let title = title.on_hover_text(&track.title);
             let menu = rows::menu(&title, true, false);
-            cell(ui, 99., title_end, y + 37., &track.title, 16., WHITE);
+            cell(ui, text_x, title_end, y + 38., &track.title, 16., WHITE);
             cell(
                 ui,
-                99.,
+                text_x,
                 title_end,
                 y + 59.,
                 track.artist.as_deref().unwrap_or("Artista desconhecido"),
-                14.,
+                13.,
                 MUTED,
             );
             if let Some(choice) = menu {
                 let controller = &self.player.controller;
                 match choice {
+                    rows::Action::Zoom => stage::zoom(
+                        ui,
+                        self.catalog
+                            .detail
+                            .as_ref()
+                            .and_then(|d| d.artwork_cache_path.as_deref()),
+                    ),
+                    rows::Action::Inspect => {
+                        self.catalog.inspect(track.id);
+                        self.panels.inspect();
+                    }
                     rows::Action::Rate(value) => self.catalog.rate(track.id, value),
                     rows::Action::Playlist => self.catalog.picker(true, Some(track.id)),
                     rows::Action::Play => {
@@ -188,10 +250,10 @@ impl App {
                 }
             }
         } else {
-            label(ui, 99., y + 48., "Spotibee", 16., SUB);
+            label(ui, text_x, y + 48., "SpotBee", 16., SUB);
         }
 
-        let y = top + height(w) - 96.;
+        let y = top + height(w) - if compact { 94. } else { 96. };
         let buttons = [
             (Icon::Previous, "Anterior", Action::Previous),
             if playing {
@@ -219,7 +281,7 @@ impl App {
                 ui.painter().circle_filled(
                     center,
                     21.,
-                    if i == 1 && enabled { GOLD } else { LINE },
+                    if i == 1 && enabled { PROGRESS } else { LINE },
                 );
             }
             icon(ui, symbol, Rect::from_center_size(center, Vec2::splat(24.)));
@@ -334,12 +396,12 @@ impl App {
             pos2(cx - span - 14., y + 72.),
             Align2::RIGHT_CENTER,
             clock(shown),
-            FontId::proportional(13.),
+            FontId::proportional(12.),
             SUB,
         );
-        label(ui, cx + span + 16., y + 72., &clock(duration), 13., SUB);
-        let y = if compact { top - 12. } else { top };
-        let queue = rect(w - 234., y + 29., 36., 38.);
+        label(ui, cx + span + 16., y + 72., &clock(duration), 12., SUB);
+        let y = if compact { top - 9. } else { top - 1. };
+        let queue = rect(w - if small { 256. } else { 268. }, y + 29., 36., 38.);
         let hint = if self.panels.queue {
             "Informações da faixa"
         } else {
@@ -349,18 +411,37 @@ impl App {
         r.widget_info(|| WidgetInfo::labeled(Role::Button, true, hint));
         focus_outline(ui, &r, queue);
         for i in 0..3 {
-            let pos = queue.min + vec2(8., 12. + i as f32 * 7.);
+            let pos = queue.min + vec2(8., 13. + i as f32 * 5.);
             ui.painter().line_segment(
-                [pos, pos + vec2(if i == 2 { 10. } else { 20. }, 0.)],
+                [pos, pos + vec2(20. - 5. * i as f32, 0.)],
                 Stroke::new(2., if self.panels.queue { GOLD } else { SUB }),
             );
         }
         if r.clicked() {
             self.panels.toggle_queue();
         }
-        let speaker = rect(w - 187., y + 36., 24., 24.);
-        let bar = rect(w - 150., y + 36., 120., 24.);
+        let speaker = rect(w - if small { 215. } else { 223.5 }, y + 36., 24., 24.);
+        let bar = rect(w - if small { 179. } else { 187.5 }, y + 36., 120., 24.);
+        let full = rect(w - if small { 49. } else { 53. }, y + 30., 36., 36.);
+
+        let toggle = hit(ui, full, "Reprodução em tela cheia").on_hover_text(
+            if self.player.snapshot.current_track.is_some() {
+                "Reprodução em tela cheia"
+            } else {
+                "Nenhuma faixa"
+            },
+        );
+        focus_outline(ui, &toggle, full);
+        fullscreen_icon(ui, full, false);
+        if toggle.clicked() && self.player.snapshot.current_track.is_some() {
+            self.stage.enter(ui.ctx(), true);
+        }
         self.wheel.volume = Some(speaker.union(bar).expand(4.));
+        let output = hit(ui, speaker, "Áudio").on_hover_text("Saída e ajustes de áudio");
+        focus_outline(ui, &output, speaker);
+        if output.clicked() {
+            self.open_audio();
+        }
         icon(ui, Icon::Volume, speaker);
         let volume = self.player.snapshot.volume;
         let (r, input) = slider(ui, "volume", bar, volume, true);
@@ -376,6 +457,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adicionar_fica_junto_dos_metadados() {
+        for (w, span, x) in [
+            (480., 176., 202.),
+            (768., 304., 305.),
+            (900., 150., 229.),
+            (1280., 250., 305.),
+        ] {
+            assert_eq!(add_center(w, span), x);
+        }
+    }
 
     #[test]
     fn ciclo_de_repeticao() {

@@ -137,7 +137,11 @@ pub(crate) fn capture(
     {
         return Err(stale());
     }
-    if snapshot.source.base() != source.base() || snapshot.query != filter || s.count() == 0 {
+    if snapshot.source.base() != source.base()
+        || snapshot.source.facets() != source.facets()
+        || snapshot.query != filter
+        || s.count() == 0
+    {
         return Err(stale());
     }
     if s.toggles.is_empty() {

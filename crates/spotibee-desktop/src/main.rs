@@ -8,6 +8,7 @@ mod import;
 mod media;
 mod player;
 mod playlists;
+mod smart;
 mod ui;
 mod window;
 
@@ -24,7 +25,7 @@ use import::Import;
 use player::Player;
 
 #[derive(Parser)]
-#[command(version, about = "Spotibee · Biblioteca de músicas locais")]
+#[command(version, about = "SpotBee · Biblioteca de músicas locais")]
 struct Args {
     /// Diretório alternativo para o banco e o cache de capas, como na CLI.
     #[arg(long)]
@@ -55,16 +56,26 @@ fn main() -> eframe::Result {
     else {
         return Ok(());
     };
+    let mut viewport = ViewportBuilder::default();
+    if let Ok(img) = image::load_from_memory(ui::assets::BEE) {
+        let img = img.to_rgba8();
+        viewport = viewport.with_icon(egui::IconData {
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_raw(),
+        });
+    }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        viewport: viewport
             .with_inner_size([1280., 800.])
             .with_min_inner_size([480., 480.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Spotibee",
+        "SpotBee",
         options,
         Box::new(move |cc| {
+            ui::theme::configure(&cc.egui_ctx);
             let panels = ui::Panels::load(config.db_path());
             let mut catalog = Catalog::new(config.clone(), cc.egui_ctx.clone())?;
             catalog.recursive = panels.recursive;
@@ -78,6 +89,8 @@ fn main() -> eframe::Result {
                 artwork: Artwork::with_library(cc.egui_ctx.clone(), Some(config.clone()))?,
                 player: Player::new(cc.egui_ctx.clone(), config.clone())?,
                 import,
+                audio: Default::default(),
+                stage: Default::default(),
                 wheel: ui::Wheel::default(),
                 panels,
                 config,
@@ -95,6 +108,8 @@ struct App {
     artwork: Artwork,
     player: Player,
     import: Import,
+    audio: ui::audio::Audio,
+    stage: ui::Stage,
     wheel: ui::Wheel,
     panels: ui::Panels,
 }
@@ -121,19 +136,14 @@ impl eframe::App for App {
         self.catalog.check_revision(ctx, completed);
         self.catalog.poll(ctx);
         if std::mem::take(&mut self.catalog.changed) {
+            self.stage.invalidate_wave();
             self.artwork.retry_failures();
             if let Some(track) = &self.player.snapshot.current_track {
                 self.catalog.show_detail(track.id, false);
             }
         }
         if let Some(queue) = self.catalog.lists.queued.take() {
-            let (batch, first, next) = *queue;
-            self.player.command(self.player.controller.enqueue_batch(
-                self.config.clone(),
-                batch,
-                first,
-                next,
-            ));
+            self.player.queue_selection(&self.config, *queue);
         }
         if let Some((source, track, index, total)) = self.catalog.start.take() {
             self.player
@@ -152,7 +162,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        // Mede somente a construção da UI. O compositor apresenta o quadro depois.
+        let start = tracing::enabled!(target: "spotbee::ui", tracing::Level::TRACE)
+            .then(std::time::Instant::now);
         self.artwork.poll(ui.ctx());
         self.draw(ui);
+        if let Some(start) = start {
+            tracing::trace!(target: "spotbee::ui", draw_us = start.elapsed().as_micros() as u64);
+        }
     }
 }

@@ -33,7 +33,7 @@ pub struct LibraryService {
     originals: PathBuf,
 }
 
-fn validate_rating(rating: Option<u8>) -> Result<()> {
+pub(crate) fn validate_rating(rating: Option<u8>) -> Result<()> {
     if rating.is_some_and(|value| value > 100 || value % 10 != 0) {
         return Err(SpotibeeError::InvalidInput(
             "Use uma nota de 0 a 5 em passos de meia estrela".into(),
@@ -264,6 +264,20 @@ impl LibraryService {
         browse::directory(self.db.conn(), kind, filter, limit, offset)
     }
 
+    pub fn filter_options(&self, formats: bool, offset: usize) -> Result<Vec<String>> {
+        let sql = if formats {
+            "SELECT DISTINCT upper(codec) FROM tracks WHERE is_missing=0 ORDER BY 1 LIMIT 64 OFFSET ?1"
+        } else {
+            "SELECT name FROM genres WHERE EXISTS (SELECT 1 FROM track_genres tg JOIN tracks t
+             ON tg.track_id=t.id WHERE tg.genre_id=genres.id AND t.is_missing=0)
+             ORDER BY name COLLATE NOCASE,id LIMIT 64 OFFSET ?1"
+        };
+        let mut stmt = self.db.conn().prepare_cached(sql)?;
+        Ok(stmt
+            .query_map([offset], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn collection_page(
         &self,
         source: &Collection,
@@ -278,6 +292,7 @@ impl LibraryService {
                 browse::smart_page(
                     conn,
                     view.total,
+                    source.facets(),
                     filter,
                     source.order(),
                     limit.min(512),
@@ -309,20 +324,75 @@ impl LibraryService {
     }
 
     pub fn playlist_covers(&self, id: i64) -> Result<Vec<PathBuf>> {
+        self.cover_paths(id, false)
+    }
+
+    /// Prévia da capa automática sem alterar a capa escolhida ou a playlist.
+    pub fn automatic_playlist_covers(&self, id: i64) -> Result<Vec<PathBuf>> {
+        self.cover_paths(id, true)
+    }
+
+    fn cover_paths(&self, id: i64, automatic: bool) -> Result<Vec<PathBuf>> {
         if smart::dynamic(self.db.conn(), id)? {
             return self.smart_covers(id);
         }
         let mut stmt = self.db.conn().prepare_cached(
-            "SELECT aw.cache_path FROM playlists p JOIN artwork aw ON aw.id=p.artwork_id WHERE p.id=?1
+            "SELECT aw.cache_path FROM playlists p JOIN artwork aw ON aw.id=p.artwork_id WHERE p.id=?1 AND NOT ?2
             UNION ALL SELECT cache_path FROM (
                 SELECT aw.cache_path FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id
                 JOIN tracks t ON t.id=pt.track_id LEFT JOIN albums al ON al.id=t.album_id
                 JOIN artwork aw ON aw.id=coalesce(t.artwork_id,al.artwork_id)
-                WHERE p.id=?1 AND p.artwork_id IS NULL GROUP BY aw.id ORDER BY min(pt.position) LIMIT 4
+                WHERE p.id=?1 AND (?2 OR p.artwork_id IS NULL) GROUP BY aw.id ORDER BY min(pt.position) LIMIT 4
             )",
         )?;
-        let rows = stmt.query_map([id], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+        let rows = stmt.query_map(rusqlite::params![id, automatic], |r| {
+            r.get::<_, String>(0).map(PathBuf::from)
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Publica o arquivo antes da transação. A referência e a inclusão inicial
+    /// ficam visíveis juntas, mesmo se outro cliente abrir a biblioteca.
+    pub fn create_manual_playlist(
+        &self,
+        name: &str,
+        description: &str,
+        cover: &crate::CoverEdit,
+        track: Option<i64>,
+    ) -> Result<i64> {
+        if name.trim().is_empty() {
+            return Err(SpotibeeError::InvalidInput(
+                "Informe o nome da playlist".into(),
+            ));
+        }
+        let image = if let crate::CoverEdit::Replace(bytes) = cover {
+            Some(crate::metadata::artwork::playlist_cover(
+                bytes,
+                &self.artwork_cache_dir,
+                &self.originals,
+            )?)
+        } else {
+            None
+        };
+        let tx = self.db.conn().unchecked_transaction()?;
+        let description = description.trim();
+        let id = library_repo::create_playlist(
+            &tx,
+            name,
+            (!description.is_empty()).then_some(description),
+        )?;
+        if let Some(image) = image {
+            let key = library_repo::upsert_artwork(&tx, &image, crate::db::unix_timestamp_secs())?;
+            tx.execute(
+                "UPDATE playlists SET artwork_id=?2 WHERE id=?1",
+                rusqlite::params![id, key],
+            )?;
+        }
+        if let Some(track) = track {
+            library_repo::append_track(&tx, id, track)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn edit_playlist(
@@ -643,10 +713,70 @@ impl LibraryService {
     }
 }
 
+impl LibraryService {
+    /// Picos da faixa para visualização. Executar em trabalhador independente da saída.
+    pub fn waveform(
+        track: &crate::TrackSummary,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<[f32; 395]>> {
+        use crate::audio::{AudioDecoder, DecodeOutcome};
+        let mut decoder = AudioDecoder::open(&track.path, track.duration_ms)?;
+        let spec = decoder.spec();
+        let total =
+            u128::from(spec.duration_ms) * u128::from(spec.sample_rate) * u128::from(spec.channels)
+                / 1000;
+        if total == 0 {
+            return Ok(None);
+        }
+        let mut peaks = [0f32; 395];
+        let mut at = 0u128;
+        let mut samples = Vec::new();
+        while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            samples.clear();
+            match decoder.decode_next(&mut samples)? {
+                DecodeOutcome::Pending => continue,
+                DecodeOutcome::Eof => return Ok(Some(peaks)),
+                DecodeOutcome::Samples => {}
+            }
+            for sample in &samples {
+                let bin = ((at * 395 / total).min(394)) as usize;
+                peaks[bin] = peaks[bin].max(sample.abs().min(1.));
+                at += 1;
+            }
+            std::thread::yield_now();
+        }
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onda_respeita_cancelamento_e_amostras() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        crate::audio::decoder::tests::write_wav(file.path(), 48000, 1.);
+        let track = crate::TrackSummary {
+            id: 1,
+            path: file.path().to_owned(),
+            title: String::new(),
+            artist: None,
+            album: None,
+            track_number: None,
+            disc_number: 1,
+            year: None,
+            duration_ms: 1000,
+            codec: "wav".into(),
+            is_missing: false,
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        assert!(LibraryService::waveform(&track, &cancel).unwrap().is_none());
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let peaks = LibraryService::waveform(&track, &cancel).unwrap().unwrap();
+        assert!(peaks.iter().all(|p| *p > 0. && *p <= 1.));
+    }
 
     #[test]
     fn arraste_preserva_datas_lacunas_e_faz_rollback() {
@@ -782,6 +912,15 @@ mod tests {
             lib.playlist_covers(id).unwrap(),
             ["capa4", "capa1", "capa3", "capa5"].map(PathBuf::from)
         );
+        lib.db
+            .conn()
+            .execute("UPDATE playlists SET artwork_id=2 WHERE id=?1", [id])
+            .unwrap();
+        assert_eq!(
+            lib.automatic_playlist_covers(id).unwrap(),
+            ["capa4", "capa1", "capa3", "capa5"].map(PathBuf::from)
+        );
+        assert_eq!(lib.playlist_covers(id).unwrap(), [PathBuf::from("capa2")]);
     }
 
     #[test]
@@ -846,6 +985,10 @@ mod tests {
     #[test]
     fn criacao_atomica_duplicatas_e_favoritas() {
         let lib = LibraryService::open_in_memory(PathBuf::new()).unwrap();
+        assert!(
+            lib.create_manual_playlist("Lista", "Ação", &crate::CoverEdit::Automatic, Some(7))
+                .is_err()
+        );
         assert!(lib.create_with_track("Lista", 7).is_err());
         assert!(lib.list_playlists().unwrap().is_empty());
         lib.db.conn().execute_batch("INSERT INTO library_roots VALUES(1,'/m',0,NULL);
